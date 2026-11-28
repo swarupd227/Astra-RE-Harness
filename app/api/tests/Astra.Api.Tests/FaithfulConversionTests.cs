@@ -304,6 +304,20 @@ public class FaithfulConversionTests
     }
 
     [Fact]
+    public void A_stub_struct_declared_in_two_files_becomes_one_partial_type()
+    {
+        var a = new FaithfulConversion.PackageFile("src/Stubs/Units/ScheduleMod.cs", "csharp",
+            "namespace Faithful.Vb6App;\npublic struct GradeLevelStructure\n{\n    public short TotalGradeLevels;\n}\n", []);
+        var b = new FaithfulConversion.PackageFile("src/Stubs/Units/ScheduleMod.Part2.cs", "csharp",
+            "namespace Faithful.Vb6App;\npublic partial struct GradeLevelStructure\n{\n    public short TotalGradeLevels;\n    public string GXFileName;\n}\n", []);
+        var r = FaithfulParts.Dedupe([a, b]);
+        Assert.Contains("public partial struct GradeLevelStructure", r[0].Content);
+        Assert.Contains("TotalGradeLevels", r[0].Content);
+        Assert.DoesNotContain("TotalGradeLevels", r[1].Content);
+        Assert.Contains("GXFileName", r[1].Content);
+    }
+
+    [Fact]
     public void Later_parts_may_add_files_but_never_replace_one()
     {
         var p1 = new List<FaithfulConversion.PackageFile> { new("src/modBig.cs", "csharp", "decl", ["INV-1"]), new("src/Stubs/Units/Globals.cs", "csharp", "g1", []) };

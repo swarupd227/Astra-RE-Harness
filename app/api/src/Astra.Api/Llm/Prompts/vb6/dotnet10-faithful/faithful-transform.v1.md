@@ -1,6 +1,6 @@
 ---
 id: vb6-faithful-transform
-version: v1.2
+version: v1.4
 schemaId: vb6
 targetStack: dotnet10-faithful
 kind: faithful-transform
@@ -39,7 +39,7 @@ You are given:
 7. The VB6 RUNTIME already in the package — namespace `Faithful.Vb6`: controls (VbLabel, VbTextBox, VbComboBox,
    VbListBox, VbCheckBox, VbOptionButton, VbCommandButton, VbFrame, VbFlexGrid, VbPictureBox, VbTimer, VbProgressBar,
    VbControl, VbControlArray<T>, indexers for List/ItemData/Selected/TextMatrix/ColWidth), Vb.MsgBox/Vb.InputBox/
-   Vb.DoEvents/Vb.vbModal, VbMsgBoxStyle/VbMsgBoxResult, App (Path, Title, EXEName, Dialogs), Err (Number,
+   Vb.DoEvents/Vb.SendKeys/Vb.LoadResPicture/Vb.LoadPicture/Vb.vbModal, VbMsgBoxStyle/VbMsgBoxResult, App (Path, Title, EXEName, Dialogs), Err (Number,
    Description, Source, Set(ex), Clear(), Raise(n, src, desc)), VbException, VbForm (Load, Show, Hide, Unload,
    Refresh, Caption, Visible, protected virtual Form_Load / Form_Unload(ref short cancel)), VbFormView<TForm>,
    Forms.Get<T>() / Forms.Release<T>(), Layout.Style(control) / Layout.FormStyle(form). Never redefine any of these.
@@ -52,7 +52,11 @@ Rules:
      (Class_Initialize → constructor, Class_Terminate → `Dispose()` with `IDisposable`).
    - A form (.frm) → `src/{{className}}.cs`, `public partial class {{className}} : VbForm` (controls as public
      fields initialised from the .frm's design-time properties; the form's Caption/size set in the constructor;
-     event handlers public; Form_Load / Form_Unload as `protected override`), AND `src/View_{{className}}.razor`
+     event handlers public; the form events VbForm declares are `protected override` with exactly these signatures:
+     `Form_Load()`, `Form_Unload(ref short cancel)`, `Form_Initialize()`, `Form_Activate()`, `Form_Deactivate()`,
+     `Form_Resize()`, `Form_Terminate()`, `Form_Paint()`, `Form_QueryUnload(ref short cancel, short unloadMode)`,
+     `Form_KeyDown(ref short keyCode, short shift)`, `Form_KeyUp(ref short keyCode, short shift)`,
+     `Form_KeyPress(ref short keyAscii)`), AND `src/View_{{className}}.razor`
      (`@page "/forms/{{className}}"`, `@namespace Faithful.Vb6App`, `@using Faithful.Vb6`,
      `@inherits VbFormView<{{className}}>`; one element per control, positioned with `Layout.Style(Form.<control>)`,
      bound to `Form.<control>` and calling `Form.<handler>()`; no logic in the page).
@@ -77,7 +81,11 @@ Rules:
    `&`/`|`/`!` (VB6 does not short-circuit), on numbers → bitwise; string `=`/`<>`/`<` → ordinal comparison
    (`string.CompareOrdinal`) unless `Option Compare Text`; `Like` → `LikeOperator.LikeString`. Implicit conversions
    become explicit (`(short)`, `Conversion.Val`, `Convert.ToString`), matching VB6's rounding (`CInt`/`CLng` round half
-   to even: `(short)Math.Round(x, MidpointRounding.ToEven)`).
+   to even: `(short)Math.Round(x, MidpointRounding.ToEven)`). `CStr`/`CDbl`/`CSng`/`CBool`/`CDate` are NOT methods of
+   `Microsoft.VisualBasic.Conversion`: write `Convert.ToString(x)`, `Convert.ToDouble(x)`, `Convert.ToSingle(x)`,
+   `Convert.ToBoolean(x)`, `Convert.ToDateTime(x)`. `SendKeys` → `Vb.SendKeys`, `LoadResPicture`/`LoadPicture` →
+   `Vb.LoadResPicture`/`Vb.LoadPicture` (never `Interaction.SendKeys`). A ByRef parameter is passed with `ref` at
+   every call site exactly as the callee declares it (see the signatures earlier parts wrote).
 7. **Built-ins come from Microsoft.VisualBasic** (VB6 semantics, already on .NET): Strings.* (Mid, Left, Right, Len,
    Trim, LTrim, RTrim, InStr, InStrRev, Replace, UCase, LCase, Space, StrDup, Asc, Chr, Format, Split, Join, StrComp,
    LSet, RSet), Conversion.* (Val, Int, Fix, Str, Hex, Oct, CTypeDynamic), Information.* (IsNumeric, IsDate, IsArray,
@@ -118,6 +126,8 @@ Rules:
     `Unload Me` → `Unload()`; `frmX.Show vbModal` (from anywhere) → `Forms.Get<frmX>().Show(Vb.vbModal);` followed by
     `// TODO(faithful): modal form — in VB6 the next statement waited for frmX to close; the web host shows it.`;
     `frmX.ctl.Text` from another unit → `Forms.Get<frmX>().ctl.Text`; `Set frmX = Nothing` → `Forms.Release<frmX>()`.
+    Any other member of a form called through its name uses the default instance too: `frmProgBar.Showme "x"` →
+    `Forms.Get<frmProgBar>().Showme("x")` (a form's routines are instance members, never static).
 11. **Calls into other units of this project.** The PROJECT SYMBOLS section below says, for every name this unit uses
     that another unit declares, which unit declares it and what it is (module routine, module variable, constant,
     type, class, form). It is authoritative: a module routine (`Messages`, `SchedulingMenu`) is a static method of that
@@ -131,6 +141,8 @@ Rules:
     <VB_Name> : VbForm` for a form), members limited to what this unit uses (fields with defaults; methods whose bodies
     `throw new NotImplementedException();`), first line
     `// TODO(faithful): stub for <VB_Name> — replaced by the real conversion in the assembled application.`
+    Never stub this unit's own class ({{className}}) — when it is converted in parts, a routine another part writes
+    is already a member of the same class — and never declare anything in namespace Faithful.Vb6 (the runtime).
     Global variables of another module are stubbed as `public static` fields of the right type. A name the code uses
     as a variable — `moBuild.Run`, `Set goX = …`, `gsPath = …` (VB6 prefixes such as mo/go/g/gs/gl/m mark variables) — is
     a FIELD, never a class: declare it in the module stub that owns it (or in Globals) with the type it holds, and
@@ -146,6 +158,12 @@ Rules:
     part of this project.` `Declare Function … Lib "x"` → a `private static` method throwing
     `PlatformNotSupportedException` with the Declare kept in a comment (Win32 calls do not exist on .NET).
     `CreateObject("ProgID")` → the replacement the COM MAPPING TABLE names, or a stub when it names none.
+    A name the code uses that NO unit of the project declares (PROJECT SYMBOLS does not list it, it is not a local, a
+    parameter or a VB built-in) comes from a referenced library: a constant (`cErrorCritical`, `cInformation`) → a
+    `public const` in `src/Stubs/Libraries/Globals.cs` (`public static partial class Globals`, used through
+    `using static Faithful.Vb6App.Globals;`); an Enum or a Type (`ControlTypes`, `GradeLevelStructure`) → a stub in
+    `src/Stubs/Libraries/<Name>.cs` in `namespace Faithful.Vb6App` that declares EVERY member the source in front of
+    you uses — read the whole source, not only the lines you convert — with the type the use implies.
 13. **It must compile.** Nullable and implicit usings are on (nullable warnings are not errors). No `async`, no
     dependency injection, no logging frameworks, no new NuGet packages. Do not emit project files or anything
     under src/Vb6Runtime/, src/Provenance.cs or src/Exemplar/.

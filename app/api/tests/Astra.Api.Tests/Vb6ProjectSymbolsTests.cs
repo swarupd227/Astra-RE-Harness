@@ -55,7 +55,7 @@ public class Vb6ProjectSymbolsTests
         Assert.Contains("variable `moBuildMasterSchedule` — `Public moBuildMasterSchedule As clsBuildMasterSchedule`", text);
         Assert.Contains("variable `lsaMessage`", text);
         Assert.Contains("constant `MAX_SECTIONS`", text);
-        Assert.Contains("type `GradeInfo`", text);
+        Assert.Contains("type `GradeInfo` — `Public Type GradeInfo: Low As Integer: End Type`", text);
         Assert.Contains("class `clsBuildMasterSchedule`", text);
         Assert.DoesNotContain("Secret", text);          // private to its module
         Assert.DoesNotContain("mlHidden", text);
@@ -99,6 +99,84 @@ public class Vb6ProjectSymbolsTests
         Assert.Contains("DoGrid", result[1].Content);
         Assert.DoesNotContain("SourceUnit", result[1].Content);
         Assert.Equal(other, result[2]);
+    }
+
+    [Fact]
+    public void A_stub_never_declares_the_units_own_class_or_a_runtime_type()
+    {
+        var own = new FaithfulConversion.PackageFile("src/Stubs/Units/Messages.Part3.cs", "csharp",
+            "namespace Faithful.Vb6App;\npublic partial class frmSpec : VbForm { public void Messages() => throw new System.NotImplementedException(); }\npublic static partial class ScheduleMod { public static int X; }\n", []);
+        var runtime = new FaithfulConversion.PackageFile("src/Stubs/Units/VbKey.Part4.cs", "csharp",
+            "namespace Faithful.Vb6;\npublic static partial class VbKey { public const int vbKeyReturn = 13; }\n", []);
+        var real = new FaithfulConversion.PackageFile("src/frmSpec.Part3.cs", "csharp",
+            "namespace Faithful.Vb6App;\npublic partial class frmSpec { public void Messages() { } }\n", []);
+        var r = FaithfulParts.Dedupe([own, runtime, real], ownClass: "frmSpec");
+        Assert.DoesNotContain("class frmSpec", r[0].Content);
+        Assert.Contains("ScheduleMod", r[0].Content);
+        Assert.DoesNotContain("VbKey", r[1].Content);
+        Assert.Contains("class frmSpec", r[2].Content);   // the unit's own file keeps its class
+    }
+
+    [Fact]
+    public void A_routine_a_part_only_stubbed_or_skipped_is_reported_missing()
+    {
+        var part = new FaithfulConversion.PackageFile("src/frmSpec.Part5.cs", "csharp",
+            "namespace Faithful.Vb6App;\npublic partial class frmSpec { public void SaveData() { } public bool Busy { get; set; } }\n", []);
+        var stub = new FaithfulConversion.PackageFile("src/Stubs/Units/SetStrings.Part5.cs", "csharp",
+            "namespace Faithful.Vb6App;\npublic partial class frmSpec { public bool SetStrings() => throw new System.NotImplementedException(); }\n", []);
+        var missing = FaithfulParts.MissingRoutines([part, stub], "frmSpec", ["SaveData", "Busy", "SetStrings", "ErrorMessages"]);
+        Assert.Equal(["SetStrings", "ErrorMessages"], missing);
+    }
+
+    [Fact]
+    public void Later_parts_see_the_signatures_earlier_parts_wrote()
+    {
+        var part2 = new FaithfulConversion.PackageFile("src/frmSpec.Part2.cs", "csharp",
+            "namespace Faithful.Vb6App;\npublic partial class frmSpec {\n [SourceRoutine(\"a\", \"Check\", 1, 9)]\n public bool Check(ref short iValue, string s = \"\") { return true; }\n public int Count { get; set; }\n}\n", []);
+        var main = new FaithfulConversion.PackageFile("src/frmSpec.cs", "csharp", "namespace Faithful.Vb6App;\npublic partial class frmSpec : VbForm { }\n", []);
+        var section = FaithfulConversion.EarlierPartsSection([main, part2], "src/frmSpec.cs");
+        Assert.Contains("public bool Check(ref short iValue, string s = \"\");", section);
+        Assert.Contains("public int Count { get; set; }", section);
+        Assert.DoesNotContain("return true", section);
+    }
+
+    [Fact]
+    public void A_repair_part_answered_with_no_files_keeps_its_previous_files()
+    {
+        var previous = System.Text.Json.JsonSerializer.Serialize(new object[]
+        {
+            new { path = "src/clsX.cs", content = "main", derivedFromClaimIds = new[] { "C-1" } },
+            new { path = "src/Stubs/Units/Menu.cs", content = "stub1" },
+            new { path = "tests/clsXClaimTests.cs", content = "t1" },
+            new { path = "src/clsX.Part2.cs", content = "p2" },
+            new { path = "src/Stubs/Units/Menu.Part2.cs", content = "stub2" },
+            new { path = "tests/clsXClaimTestsPart2.cs", content = "t2" },
+            new { path = "src/Vb6Runtime/Controls.cs", content = "runtime" },
+        });
+        FaithfulConversion.UnitPart Part(int n) => new(n, 3, "", "", "[]", [], "src/clsX.cs");
+        Assert.Equal(["src/clsX.cs", "src/Stubs/Units/Menu.cs", "tests/clsXClaimTests.cs"],
+            FaithfulConversion.PreviousPartFiles(previous, Part(1), "clsX").Select(f => f.Path));
+        Assert.Equal(["src/clsX.Part2.cs", "src/Stubs/Units/Menu.Part2.cs", "tests/clsXClaimTestsPart2.cs"],
+            FaithfulConversion.PreviousPartFiles(previous, Part(2), "clsX").Select(f => f.Path));
+        Assert.Empty(FaithfulConversion.PreviousPartFiles(previous, Part(3), "clsX"));
+        Assert.Equal(["C-1"], FaithfulConversion.PreviousPartFiles(previous, Part(1), "clsX")[0].DerivedFromClaimIds);
+    }
+
+    /// <summary>Re-merge a downloaded package with the current rules: set FAITHFUL_PACKAGE_DIR (and FAITHFUL_CLASS);
+    /// every src/*.cs file is rewritten in place, so the folder can then be built.</summary>
+    [Fact]
+    public void A_real_package_can_be_re_merged_on_request()
+    {
+        var dir = Environment.GetEnvironmentVariable("FAITHFUL_PACKAGE_DIR");
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+        var files = Directory.EnumerateFiles(Path.Combine(dir, "src"), "*.cs", SearchOption.AllDirectories)
+            .Select(p => Path.GetRelativePath(dir, p).Replace('\\', '/'))
+            .Where(p => !p.StartsWith("src/Vb6Runtime/") && p != "src/Provenance.cs")
+            .OrderBy(p => p.Contains(".Part") ? 1 : 0).ThenBy(p => p, StringComparer.Ordinal)
+            .Select(p => new FaithfulConversion.PackageFile(p, "csharp", File.ReadAllText(Path.Combine(dir, p)), []))
+            .ToList();
+        foreach (var f in FaithfulParts.Dedupe(files, Environment.GetEnvironmentVariable("FAITHFUL_CLASS")))
+            File.WriteAllText(Path.Combine(dir, f.Path), f.Content);
     }
 
     /// <summary>For a look at a real project: set VB6_FACTS_DIR (a folder of .frm/.cls/.bas) and VB6_UNIT (a file in it).</summary>

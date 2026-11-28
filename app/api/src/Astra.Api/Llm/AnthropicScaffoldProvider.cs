@@ -601,7 +601,7 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
             var rendered = _prompts.Render(loaded, FaithfulConversion.PromptVariablesFor(request, unit, exemplar, provenance, mappingTable, part));
             var userPrompt = rendered.User;
             if (part.Number > 1)
-                userPrompt += FaithfulConversion.EarlierPartsSection(FaithfulConversion.MergeParts(written), parts[0].MainFile);
+                userPrompt += FaithfulConversion.EarlierPartsSection(FaithfulParts.Dedupe(FaithfulConversion.MergeParts(written), unit.ClassName), parts[0].MainFile);
             if (!string.IsNullOrWhiteSpace(request.RepairHint))
                 userPrompt += "\n\n## Previous attempt — fix these before anything else\n\n" + request.RepairHint.Trim() +
                               FaithfulConversion.PreviousPackageSection(request.PreviousPackageFilesJson) +
@@ -641,6 +641,17 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
                 yield break;
             }
             var partFiles = FaithfulConversion.ParseToolFiles(result.ToolJson, claimIds);
+            // A repair answer with no files for one part of several means "nothing to change here": keep that part's
+            // files from the package that failed rather than losing the round.
+            if (partFiles.Count == 0 && parts.Count > 1 && !string.IsNullOrWhiteSpace(request.RepairHint))
+            {
+                var kept = FaithfulConversion.PreviousPartFiles(request.PreviousPackageFilesJson, part, unit.ClassName);
+                if (kept.Count > 0)
+                {
+                    yield return Stage("streaming", 2, $"Part {part.Number} of {parts.Count}: no changes returned; keeping its {kept.Count} file(s) from the previous attempt");
+                    partFiles = kept;
+                }
+            }
             if (partFiles.Count == 0)
             {
                 yield return new("error", new
@@ -651,13 +662,38 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
                 });
                 yield break;
             }
+
+            // Every routine this part was asked for must come back as a member of the unit's class. One that is missing
+            // (answered with a stub, or skipped because an earlier part had stubbed it) is asked for once more by name.
+            if (FaithfulConversion.SupportsParts(request.SourceSchema) && part.RoutineNames.Count > 0)
+            {
+                var missing = FaithfulParts.MissingRoutines(partFiles, unit.ClassName, part.RoutineNames);
+                if (missing.Count > 0)
+                {
+                    yield return Stage("streaming", 2, $"Part {part.Number} of {parts.Count} left out {missing.Count} routine(s) ({string.Join(", ", missing.Take(4))}{(missing.Count > 4 ? ", …" : "")}); asking for them again");
+                    var retryPrompt = userPrompt +
+                        "\n\n## Your previous answer left out routines\n\nIt did not declare these routines as members of `" + unit.ClassName + "`: " +
+                        string.Join(", ", missing.Select(m => $"`{m}`")) + ". A stub file is not a conversion. Return " + part.MainFile +
+                        " again with EVERY routine this part lists, each converted line for line, plus its stub files.";
+                    var retry = await StreamToolCallAsync(JsonSerializer.Serialize(BuildToolRequest(system, retryPrompt, FaithfulConversion.EmitPackageTool(), maxOutput)),
+                        cacheKey, _ => { }, request, unit, ct);
+                    if (retry.Error is null && !string.Equals(retry.StopReason, "max_tokens", StringComparison.OrdinalIgnoreCase))
+                    {
+                        inputTokens += retry.InputTokens;
+                        outputTokens += retry.OutputTokens;
+                        var retryFiles = FaithfulConversion.ParseToolFiles(retry.ToolJson, claimIds);
+                        if (retryFiles.Count > 0 && FaithfulParts.MissingRoutines(retryFiles, unit.ClassName, part.RoutineNames).Count < missing.Count)
+                            partFiles = retryFiles;
+                    }
+                }
+            }
             written.Add(partFiles);
         }
 
         yield return Stage("validating", 3, "Parsing the converted unit");
 
         // Parts of one unit (and stubs several parts wrote) compile as one: a member or class attribute written twice is kept once.
-        var files = FaithfulParts.Dedupe(FaithfulConversion.MergeParts(written));
+        var files = FaithfulParts.Dedupe(FaithfulConversion.MergeParts(written), unit.ClassName);
         var package = FaithfulConversion.MergeWithArchetype(files, archetype)
             .Select(f => new GeneratedFile(f.Path, f.Language, f.Content, f.DerivedFromClaimIds))
             .ToList();

@@ -151,6 +151,16 @@ public static class Vb
     /// <summary>Lets the UI repaint in VB6; a web page repaints on its own, so nothing to do.</summary>
     public static void DoEvents() { }
 
+    /// <summary>VB6 <c>SendKeys</c>: synthesised keystrokes have no meaning on a web page; the keys are recorded on
+    /// <see cref="SentKeys"/> so a test can see what the routine sent.</summary>
+    public static void SendKeys(string keys, bool wait = false) => SentKeys.Add(keys);
+    public static List<string> SentKeys { get; } = new();
+
+    /// <summary>VB6 <c>LoadResPicture</c> / <c>LoadPicture</c>: the resource or file is named, not loaded (pictures are
+    /// drawn by the page from static assets).</summary>
+    public static VbPicture LoadResPicture(object id, int type = 0) => new(Convert.ToString(id) ?? "");
+    public static VbPicture LoadPicture(string? fileName = null) => new(fileName ?? "");
+
     /// <summary>VB6 <c>Screen.MousePointer</c>: the host may show a busy cursor; kept so the converted code reads the same.</summary>
     public static int MousePointer { get; set; }
 }
@@ -164,12 +174,14 @@ public static class Vb
 public abstract class VbForm
 {
     public bool Loaded { get; private set; }
+    private bool _initialized;
 
     /// <summary>VB6 <c>Load frmX</c>: runs Form_Load once.</summary>
     public void Load()
     {
         if (Loaded) return;
         Loaded = true;
+        if (!_initialized) { _initialized = true; Form_Initialize(); }
         Form_Load();
     }
 
@@ -222,6 +234,25 @@ public abstract class VbForm
     /// <summary>Called by VB6's <c>Unload</c>; a converted form overrides Form_Unload when it had one.</summary>
     protected virtual void Form_Unload(ref short cancel) { }
 
+    // VB6's other form events, with VB6's parameters. A converted form overrides the ones it handled; the page (or a
+    // test) raises them the way VB6 did: Initialize once on creation, Activate when shown, QueryUnload before Unload.
+    protected virtual void Form_Initialize() { }
+    protected virtual void Form_Activate() { }
+    protected virtual void Form_Deactivate() { }
+    protected virtual void Form_Resize() { }
+    protected virtual void Form_Terminate() { }
+    protected virtual void Form_Paint() { }
+    protected virtual void Form_QueryUnload(ref short cancel, short unloadMode) { }
+    protected virtual void Form_KeyDown(ref short keyCode, short shift) { }
+    protected virtual void Form_KeyUp(ref short keyCode, short shift) { }
+    protected virtual void Form_KeyPress(ref short keyAscii) { }
+
+    /// <summary>The page calls these to raise the form's events (they are protected on the form).</summary>
+    public void RaiseActivate() => Form_Activate();
+    public void RaiseResize() => Form_Resize();
+    public void RaiseKeyDown(ref short keyCode, short shift) => Form_KeyDown(ref keyCode, shift);
+    public void RaiseKeyPress(ref short keyAscii) => Form_KeyPress(ref keyAscii);
+
     public void Show(int modal = 0)
     {
         Load();
@@ -235,6 +266,8 @@ public abstract class VbForm
     public void Unload()
     {
         short cancel = 0;
+        Form_QueryUnload(ref cancel, VbConst.vbFormCode);
+        if (cancel != 0) return;
         Form_Unload(ref cancel);
         if (cancel != 0) return;
         Visible = false;
@@ -286,7 +319,12 @@ public static class VbKey
         vbKeyJ = 74, vbKeyK = 75, vbKeyL = 76, vbKeyM = 77, vbKeyN = 78, vbKeyO = 79, vbKeyP = 80, vbKeyQ = 81, vbKeyR = 82,
         vbKeyS = 83, vbKeyT = 84, vbKeyU = 85, vbKeyV = 86, vbKeyW = 87, vbKeyX = 88, vbKeyY = 89, vbKeyZ = 90,
         vbKeyF1 = 112, vbKeyF2 = 113, vbKeyF3 = 114, vbKeyF4 = 115, vbKeyF5 = 116, vbKeyF6 = 117, vbKeyF7 = 118,
-        vbKeyF8 = 119, vbKeyF9 = 120, vbKeyF10 = 121, vbKeyF11 = 122, vbKeyF12 = 123;
+        vbKeyF8 = 119, vbKeyF9 = 120, vbKeyF10 = 121, vbKeyF11 = 122, vbKeyF12 = 123,
+        vbKeyNumpad0 = 96, vbKeyNumpad1 = 97, vbKeyNumpad2 = 98, vbKeyNumpad3 = 99, vbKeyNumpad4 = 100, vbKeyNumpad5 = 101,
+        vbKeyNumpad6 = 102, vbKeyNumpad7 = 103, vbKeyNumpad8 = 104, vbKeyNumpad9 = 105, vbKeyMultiply = 106, vbKeyAdd = 107,
+        vbKeySeparator = 108, vbKeySubtract = 109, vbKeyDecimal = 110, vbKeyDivide = 111, vbKeyNumlock = 144, vbKeyCapital = 20,
+        vbKeyClear = 12, vbKeyPrint = 42, vbKeySnapshot = 44, vbKeyHelp = 47, vbKeySelect = 41, vbKeyExecute = 43,
+        vbKeyF13 = 124, vbKeyF14 = 125, vbKeyF15 = 126, vbKeyF16 = 127, vbKeyScrollLock = 145;
     public const int vbShiftMask = 1, vbCtrlMask = 2, vbAltMask = 4;
     public const int vbLeftButton = 1, vbRightButton = 2, vbMiddleButton = 4;
 }
@@ -359,4 +397,11 @@ public static class Forms
     {
         lock (Instances) Instances.Remove(typeof(T));
     }
+}
+
+/// <summary>A picture a VB6 routine loaded: only its name survives (the page draws pictures from static assets).</summary>
+public sealed record VbPicture(string Name)
+{
+    public int Handle => 0;
+    public static implicit operator string(VbPicture p) => p.Name;
 }

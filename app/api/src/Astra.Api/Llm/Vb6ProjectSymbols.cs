@@ -45,8 +45,8 @@ public sealed class Vb6ProjectSymbols
             {
                 var line = d.Value.Trim();
                 if (d.Groups[2].Success) s.Add(new(d.Groups[3].Value, "constant", name, kind, line));
-                else if (d.Groups[4].Success) s.Add(new(d.Groups[5].Value, "type", name, kind, line));
-                else if (d.Groups[6].Success) s.Add(new(d.Groups[7].Value, "enum", name, kind, line));
+                else if (d.Groups[4].Success) s.Add(new(d.Groups[5].Value, "type", name, kind, BlockOf(head, d.Index, "Type")));
+                else if (d.Groups[6].Success) s.Add(new(d.Groups[7].Value, "enum", name, kind, BlockOf(head, d.Index, "Enum")));
                 else if (d.Groups[8].Success) s.Add(new(d.Groups[9].Value, "declare", name, kind, line));
                 else if (d.Groups[10].Success) s.Add(new(d.Groups[10].Value, "variable", name, kind, line));
             }
@@ -58,6 +58,21 @@ public sealed class Vb6ProjectSymbols
             s.Add(new Symbol(rname, "routine", o.Name, o.Kind, signature.Trim()));
         }
         return s;
+    }
+
+    /// <summary>A Type or Enum block with its members on one line (<c>Public Type X: A As Integer; B As String: End Type</c>),
+    /// so a stub of it has every field the converted code uses.</summary>
+    private static string BlockOf(string text, int start, string keyword)
+    {
+        var end = Regex.Match(text[start..], $@"^\s*End\s+{keyword}\b", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+        var block = end.Success ? text.Substring(start, end.Index + end.Length) : text[start..Math.Min(text.Length, start + 400)];
+        var lines = block.Replace("\r\n", "\n").Split('\n')
+            .Select(l => Regex.Replace(l, @"'.*$", "").Trim())
+            .Where(l => l.Length > 0).ToList();
+        if (lines.Count <= 2) return string.Join(" ", lines);
+        var members = string.Join("; ", lines.Skip(1).Take(lines.Count - 2));
+        if (members.Length > 1500) members = members[..1500] + "…";
+        return $"{lines[0]}: {members}: {lines[^1]}";
     }
 
     private void Add(Symbol sym)

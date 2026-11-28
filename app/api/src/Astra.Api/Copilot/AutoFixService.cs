@@ -60,7 +60,13 @@ public sealed class AutoFixService
     internal static int Scoring(RoundResult r)
     {
         var score = 0;
-        if (r.Get("COMPILE")?.Status == "PASSED") score += 10_000;
+        if (r.Get("COMPILE") is { } compile)
+        {
+            if (compile.Status == "PASSED") score += 10_000;
+            // Between two failed builds the one with fewer errors is closer (2 errors beats 36): at most 999 off, so a
+            // failed build never outranks a passed one.
+            else score -= Math.Min(999, Metric(compile, "errorCount"));
+        }
         if (r.Get("TEST_PACK") is { } tp)
         {
             if (tp.Status == "PASSED") score += 5_000;

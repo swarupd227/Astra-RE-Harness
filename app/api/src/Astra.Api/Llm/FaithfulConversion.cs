@@ -117,7 +117,7 @@ public static class FaithfulConversion
     /// </summary>
     /// <summary>Bumped whenever the faithful prompts or a faithful archetype's runtime change, so a package made
     /// before the change is never reused for a sibling routine after it.</summary>
-    public const int UnitKeyVersion = 3;
+    public const int UnitKeyVersion = 5;
 
     public static string UnitKey(string sourceText, UnitContext unit, string targetStack)
     {
@@ -431,6 +431,17 @@ public static class FaithfulConversion
         foreach (var f in written.Where(f => string.Equals(f.Path, mainFile, StringComparison.OrdinalIgnoreCase)
                                              || f.Path.StartsWith("src/Stubs/", StringComparison.OrdinalIgnoreCase)))
             sb.Append("\n### ").Append(f.Path).Append("\n```csharp\n").Append(f.Content.TrimEnd()).Append("\n```\n");
+        // Routines earlier parts already converted: their C# signatures (no bodies), so a call from this part passes
+        // `ref` and the right types exactly as the converted callee declares them.
+        var signatures = written
+            .Where(f => !string.Equals(f.Path, mainFile, StringComparison.OrdinalIgnoreCase)
+                        && !f.Path.StartsWith("src/Stubs/", StringComparison.OrdinalIgnoreCase)
+                        && f.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            .SelectMany(f => FaithfulParts.MemberSignatures(f.Content))
+            .ToList();
+        if (signatures.Count > 0)
+            sb.Append("\n### Routines earlier parts converted (signatures; call them exactly so)\n```csharp\n")
+              .Append(string.Join('\n', signatures)).Append("\n```\n");
         return sb.Length == 0 ? "" : "\n\n## Written by earlier parts (use these names; do not redeclare)\n" + sb;
     }
 
@@ -537,6 +548,46 @@ public static class FaithfulConversion
     /// the model fixes what exists instead of rewriting the unit and making
     /// fresh mistakes. Only the model's own files (src/, not the shell).
     /// </summary>
+    /// <summary>
+    /// The files of the failed package that belong to one part of a unit converted in parts: part 1 owns the main
+    /// file, the page, the un-numbered tests and the stubs it wrote; part N owns <c>X.PartN.cs</c>, stubs named
+    /// <c>….PartN.cs</c> and <c>XClaimTestsPartN.cs</c>. A repair round keeps these when the model answers a part with
+    /// no files (it judged the part needed no change), instead of losing the whole round. Pure.
+    /// </summary>
+    public static List<PackageFile> PreviousPartFiles(string? filesJson, UnitPart part, string className)
+    {
+        var result = new List<PackageFile>();
+        if (string.IsNullOrWhiteSpace(filesJson)) return result;
+        var numbered = new System.Text.RegularExpressions.Regex(@"\.Part(\d+)\.cs$|ClaimTestsPart(\d+)\.cs$");
+        try
+        {
+            using var doc = JsonDocument.Parse(filesJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return result;
+            foreach (var f in doc.RootElement.EnumerateArray())
+            {
+                var path = f.TryGetProperty("path", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString()!.Replace('\\', '/') : "";
+                var content = f.TryGetProperty("content", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString()! : "";
+                if (path.Length == 0 || content.Length == 0 || IsReserved(path) || path.EndsWith("Provenance.cs", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!path.StartsWith("src/", StringComparison.OrdinalIgnoreCase) && !path.StartsWith("tests/", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && !path.EndsWith(".razor", StringComparison.OrdinalIgnoreCase)) continue;
+                var m = numbered.Match(path);
+                var owner = m.Success ? int.Parse(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value) : 1;
+                if (owner != part.Number) continue;
+                if (part.Number == 1 && path.StartsWith("tests/", StringComparison.OrdinalIgnoreCase)
+                    && !path.EndsWith($"{className}ClaimTests.cs", StringComparison.OrdinalIgnoreCase)) continue;
+                var claims = f.TryGetProperty("derivedFromClaimIds", out var d) && d.ValueKind == JsonValueKind.Array
+                    ? d.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToArray()
+                    : Array.Empty<string>();
+                result.Add(new PackageFile(path, path.EndsWith(".razor", StringComparison.OrdinalIgnoreCase) ? "razor" : "csharp", content, claims));
+            }
+        }
+        catch (JsonException)
+        {
+            return new List<PackageFile>();
+        }
+        return result;
+    }
+
     public static string PreviousPackageSection(string? filesJson)
     {
         if (string.IsNullOrWhiteSpace(filesJson)) return "";
