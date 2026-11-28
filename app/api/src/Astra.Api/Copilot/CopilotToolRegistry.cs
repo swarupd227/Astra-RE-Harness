@@ -188,6 +188,16 @@ public sealed partial class CopilotToolRegistry
                 ("corpusId", Str("Programme id or name, for scope=programme. Optional in a programme thread."))),
             Execute = GetQualityReportAsync,
         });
+        _tools.Add(new CopilotTool
+        {
+            Name = "explain_quality_findings",
+            Agent = "validation",
+            Description = "Triage the findings of a routine's latest quality gate run: the triage agent explains each finding in plain language, says what could go wrong and recommends fix / accept the risk / likely a false positive. Advisory only — it changes no verdict and records no decision. Shows each finding's current decision, if an SME or Admin made one.",
+            InputSchema = Obj(
+                ("subroutineId", Str("Routine id or exact name.")),
+                ("scaffoldId", Str("Scaffold id (alternative)."))),
+            Execute = ExplainQualityFindingsAsync,
+        });
 
         // ── Acting (confirmation required) ───────────────────────────────
         _tools.Add(new CopilotTool
@@ -349,6 +359,25 @@ public sealed partial class CopilotToolRegistry
                 ("rounds", Int("Optional: regenerations allowed, 1–5."))),
             Describe = async (input, ctx) => $"fix `{(await ResolveScaffoldAsync(input, ctx))?.Spec?.Subroutine?.Name ?? "the code unit"}` until compile, tests and quality are green (each round regenerates the code)",
             Execute = FixUntilGreenAsync,
+        });
+        _tools.Add(new CopilotTool
+        {
+            Name = "accept_quality_risk",
+            Agent = "validation",
+            Mutating = true,
+            AllowedPersonas = new[] { Persona.Sme, Persona.Admin },
+            Description = "Record a person's decision on a quality finding of a routine's generated code: accept the risk, or mark it a false positive, with a reason (at least 15 characters) that the quality report shows beside the finding. The finding is named by its rule (e.g. RUFF-B904, DOTNET-CA2100) and file (a unique file name is enough; a line narrows it). An accepted finding stops blocking the quality gate from the next quality run. AI reviewer findings are advisory and cannot be accepted. SME or Admin only — never the engineer who generated the code.",
+            InputSchema = Obj(
+                ("subroutineId", Str("Routine id or exact name.")),
+                ("scaffoldId", Str("Scaffold id (alternative).")),
+                ("rule", Str("The finding's rule id, e.g. RUFF-B904.")),
+                ("file", Str("The finding's file, e.g. backend/app/service.py or service.py.")),
+                ("line", Int("Optional line, when the rule fires more than once in the file.")),
+                ("decision", Enum("accept-risk", "false-positive")),
+                ("reason", Str("Why: shown in the quality report beside the finding."))),
+            Describe = async (input, ctx) =>
+                $"{(Read(input, "decision") == "false-positive" ? "mark as a false positive" : "accept the risk of")} {Read(input, "rule") ?? "the finding"} in {Read(input, "file") ?? "the file"} for `{(await ResolveScaffoldAsync(input, ctx))?.Spec?.Subroutine?.Name ?? "the code unit"}` — reason: \"{Read(input, "reason") ?? ""}\"",
+            Execute = AcceptQualityRiskAsync,
         });
         _tools.Add(new CopilotTool
         {
@@ -895,6 +924,29 @@ public sealed partial class CopilotToolRegistry
             ToolResult.Artifact("qualityRollup", corpus.Id.ToString(), rollup));
     }
 
+    private static async Task<ToolResult> ExplainQualityFindingsAsync(JsonElement input, ToolContext ctx)
+    {
+        var scaffold = await ResolveScaffoldAsync(input, ctx);
+        if (scaffold is null) return ToolResult.Failure("scaffold.not_found", "No generated code found for that code unit — generate it first (generate_scaffold).");
+        var run = await ctx.Db.ValidationRuns.AsNoTracking()
+            .Where(r => r.ScaffoldId == scaffold.Id && r.Stage == Astra.Api.Validation.QualityValidator.Stage && r.MetricsJson != null)
+            .OrderByDescending(r => r.StartedAt).FirstOrDefaultAsync(ctx.Ct);
+        if (run is null) return ToolResult.Failure("quality.not_run", "The quality gate has not run on this code yet — run it first (run_gate with gate=quality).");
+        var triage = await ctx.Services.GetRequiredService<Astra.Api.Validation.Quality.QualityTriageService>()
+            .TriageAsync(run, ctx.Actor.DisplayName, ctx.Actor.Persona is Persona.Sme or Persona.Admin, ctx.Ct);
+        var name = scaffold.Spec?.Subroutine?.Name ?? scaffold.Id.ToString();
+        var byRec = triage.Items.GroupBy(i => i.Recommendation).ToDictionary(g => g.Key, g => g.Count());
+        return ToolResult.Success(
+            new
+            {
+                scaffoldId = scaffold.Id, runId = run.Id, routine = name, model = triage.Model, costUsd = triage.CostUsd,
+                findings = triage.Items.Count, recommendations = byRec,
+                items = triage.Items.Take(25).Select(i => new { i.Rule, i.Severity, i.File, i.Line, i.Plain, i.Impact, i.Recommendation, decided = i.Decision?.Kind }),
+            },
+            $"triage of {triage.Items.Count} quality findings for {name}",
+            ToolResult.Artifact("qualityTriage", run.Id.ToString(), triage));
+    }
+
     // ═══ Mutating tools ══════════════════════════════════════════════════
 
     private static async Task<ToolResult> SurveyCorpusAsync(JsonElement input, ToolContext ctx)
@@ -1150,6 +1202,26 @@ public sealed partial class CopilotToolRegistry
             $"generating {chosen} for {name}",
             new[] { ToolResult.Artifact("runProgress", runId.ToString(), props) },
             runId);
+    }
+
+    private static async Task<ToolResult> AcceptQualityRiskAsync(JsonElement input, ToolContext ctx)
+    {
+        var scaffold = await ResolveScaffoldAsync(input, ctx);
+        if (scaffold is null) return ToolResult.Failure("scaffold.not_found", "No generated code found for that code unit.");
+        var o = await ctx.Services.GetRequiredService<Astra.Api.Validation.Quality.QualityDecisionService>().RecordAsync(
+            scaffold.Id, Read(input, "rule") ?? "", Read(input, "file") ?? "", ReadInt(input, "line"),
+            Read(input, "decision") ?? Astra.Api.Validation.Quality.QualityDecisions.AcceptRisk, Read(input, "reason"), ctx.Actor, ctx.Ct);
+        if (o.Error is not null) return ToolResult.Failure(o.ErrorCode!, o.Error);
+        var name = scaffold.Spec?.Subroutine?.Name ?? scaffold.Id.ToString();
+        var first = o.Recorded[0];
+        return ToolResult.Success(
+            new
+            {
+                scaffoldId = scaffold.Id, routine = name, recorded = o.Recorded.Count,
+                decisions = o.Recorded.Select(d => new { d.Id, d.Rule, d.File, d.Line, d.Severity, d.Decision, d.Reason }),
+                next = "The finding stops counting from the next quality run; run the quality gate again to see the verdict change.",
+            },
+            $"{(first.Decision == "false-positive" ? "marked false positive" : "risk accepted")}: {first.Rule} in {first.File} ({o.Recorded.Count} finding{(o.Recorded.Count == 1 ? "" : "s")})");
     }
 
     private static async Task<ToolResult> FixUntilGreenAsync(JsonElement input, ToolContext ctx)

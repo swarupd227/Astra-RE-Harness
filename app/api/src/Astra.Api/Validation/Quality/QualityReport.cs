@@ -48,10 +48,14 @@ public sealed record QualityReport(
     public sealed record FindingsInfo(
         int Total, int Blocking, IReadOnlyList<string> BlockOn, IReadOnlyDictionary<string, int> BySeverity,
         IReadOnlyDictionary<string, int> ByCategory, IReadOnlyDictionary<string, int> BySource, bool Truncated,
-        IReadOnlyList<FindingLine> Listed);
+        IReadOnlyList<FindingLine> Listed, int Accepted = 0);
+
+    /// <summary>A person's decision on a finding: <c>accept-risk</c> or <c>false-positive</c>, with who, when and why.</summary>
+    public sealed record DecisionNote(string Kind, string Reason, string By, DateTimeOffset? At);
 
     public sealed record FindingLine(
-        string Rule, string Severity, string Category, string Source, string File, int? Line, string Message, string? Fix, bool Blocking);
+        string Rule, string Severity, string Category, string Source, string File, int? Line, string Message, string? Fix, bool Blocking,
+        DecisionNote? Decision = null);
 
     public sealed record DependencyInfo(int? Components, IReadOnlyList<string> Ecosystems, int Vulnerable, bool SbomAvailable);
 
@@ -167,7 +171,8 @@ public static class QualityReportBuilder
             ByCategory: new[] { "security", "standards", "maintainability" }.ToDictionary(c => c, c => findings.Count(f => f.Category == c)),
             BySource: new[] { "rule", "tool", "ai" }.ToDictionary(s => s, s => findings.Count(f => f.Source == s)),
             Truncated: Bool(q, "truncated") || findings.Count > MaxListedFindings,
-            Listed: findings.Take(MaxListedFindings).ToList());
+            Listed: findings.Take(MaxListedFindings).ToList(),
+            Accepted: Int(q, "accepted") ?? findings.Count(f => f.Decision is not null));
 
         var depFindings = findings.Count(f => f.Rule.StartsWith("DEP-", StringComparison.Ordinal));
         var sbom = q is { } q2 && q2.TryGetProperty("sbom", out var sb) && sb.ValueKind == JsonValueKind.Object ? sb : (JsonElement?)null;
@@ -281,8 +286,12 @@ public static class QualityReportBuilder
         {
             var source = Str(f, "source") ?? "rule";
             var sev = Str(f, "severity") ?? "info";
+            var decision = f.TryGetProperty("decision", out var de) && de.ValueKind == JsonValueKind.Object
+                ? new QualityReport.DecisionNote(Str(de, "kind") ?? "", Str(de, "reason") ?? "", Str(de, "by") ?? "",
+                    de.TryGetProperty("at", out var at) && at.ValueKind == JsonValueKind.String && at.TryGetDateTimeOffset(out var when) ? when : null)
+                : null;
             return new QualityReport.FindingLine(Str(f, "rule") ?? "", sev, Str(f, "category") ?? "", source, Str(f, "file") ?? "",
-                Int(f, "line"), Str(f, "message") ?? "", Str(f, "fix"), source != "ai" && blockOn.Contains(sev));
+                Int(f, "line"), Str(f, "message") ?? "", Str(f, "fix"), source != "ai" && blockOn.Contains(sev) && decision is null, decision);
         })
         .OrderByDescending(f => f.Blocking)
         .ThenBy(f => Array.IndexOf(QualityRules.Severities, f.Severity))
@@ -382,7 +391,8 @@ public static class QualityReportHtml
 
         var f = r.Findings;
         h.Append("<h2>4. Findings</h2><p>").Append(f.Total).Append(" findings, ").Append(f.Blocking).Append(" blocking (")
-         .Append(E(string.Join(" and ", f.BlockOn))).Append(" from the rules and tools fail the gate; AI findings are advisory).</p><table class=\"counts\"><tr>");
+         .Append(E(string.Join(" and ", f.BlockOn))).Append(" from the rules and tools fail the gate; AI findings are advisory)")
+         .Append(f.Accepted > 0 ? $"; {f.Accepted} accepted by a reviewer with a reason, shown below" : "").Append(".</p><table class=\"counts\"><tr>");
         foreach (var (k, v) in f.BySeverity) h.Append("<td><b>").Append(v).Append("</b><br>").Append(E(k)).Append("</td>");
         foreach (var (k, v) in f.ByCategory) h.Append("<td><b>").Append(v).Append("</b><br>").Append(E(k)).Append("</td>");
         foreach (var (k, v) in f.BySource) h.Append("<td><b>").Append(v).Append("</b><br>from ").Append(E(k == "rule" ? "rules" : k == "tool" ? "tools" : "AI")).Append("</td>");
@@ -394,7 +404,12 @@ public static class QualityReportHtml
                 h.Append("<tr><td>").Append(x.Blocking ? "<span class=\"b bad\">" : "<span class=\"b mute\">").Append(E(x.Severity)).Append("</span><div class=\"src\">")
                  .Append(E(x.Source == "ai" ? "AI (advisory)" : x.Source)).Append(" · ").Append(E(x.Category)).Append("</div></td><td class=\"mono\">").Append(E(x.Rule))
                  .Append("</td><td class=\"mono\">").Append(E(x.File)).Append(x.Line is { } n ? $":{n}" : "").Append("</td><td>").Append(E(x.Message))
-                 .Append(x.Fix is null ? "" : "<div class=\"fix\">Fix: " + E(x.Fix) + "</div>").Append("</td></tr>");
+                 .Append(x.Fix is null ? "" : "<div class=\"fix\">Fix: " + E(x.Fix) + "</div>")
+                 .Append(x.Decision is { } dn
+                     ? "<div class=\"decision\">" + E(dn.Kind == "false-positive" ? "Marked a false positive" : "Risk accepted") + " by " + E(dn.By)
+                       + (dn.At is { } da ? " on " + da.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "") + ": " + E(dn.Reason) + "</div>"
+                     : "")
+                 .Append("</td></tr>");
             h.Append("</tbody></table>");
             if (f.Truncated) h.Append("<p class=\"note\">Only the first ").Append(f.Listed.Count).Append(" findings are listed; the JSON report and the validation record hold the rest.</p>");
         }
@@ -485,6 +500,7 @@ public static class QualityReportHtml
         .num { text-align: right; } .nw { white-space: nowrap; font-size: 8pt; }
         .dim td { color: #8a8a90; } .opt { font-size: 7pt; color: #8a8a90; }
         .src { font-size: 7pt; color: #6b6b6b; margin-top: 2px; } .fix { color: #3c3c42; margin-top: 2px; font-size: 8pt; }
+        .decision { margin-top: 3px; font-size: 8pt; color: #5a4a00; background: #fff7cc; padding: 2px 4px; border-radius: 3px; }
         .note { color: #6b6b6b; font-size: 8pt; }
         tr { page-break-inside: avoid; }
         footer { margin-top: 18px; font-size: 7.5pt; color: #6b6b6b; border-top: 1px solid #e3e3e6; padding-top: 6px; }

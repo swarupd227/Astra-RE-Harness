@@ -64,7 +64,8 @@ export type ArtifactKind =
   | 'reviewQueue'
   | 'assembly'
   | 'qualityReport'
-  | 'qualityRollup';
+  | 'qualityRollup'
+  | 'qualityTriage';
 
 export type Artifact = {
   kind: ArtifactKind;

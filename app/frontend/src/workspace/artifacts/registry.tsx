@@ -19,6 +19,7 @@ import { WorkRunCard } from './WorkRunCard';
 import { ReviewQueueCard } from './ReviewQueueCard';
 import { AssemblyCard } from './AssemblyCard';
 import { QualityReportCard, QualityRollupCard } from './QualityReportCard';
+import { QualityTriageCard } from './QualityTriageCard';
 
 export type ArtifactSize = 'card' | 'pane';
 
@@ -79,6 +80,8 @@ export function renderArtifact(artifact: Artifact, opts: RenderOptions): ReactNo
       return <QualityReportCard artifact={a} size={size} onIntent={onIntent} />;
     case 'qualityRollup':
       return <QualityRollupCard artifact={a} size={size} onIntent={onIntent} />;
+    case 'qualityTriage':
+      return <QualityTriageCard artifact={a} size={size} onIntent={onIntent} />;
     case 'docSection':
       return <DocSectionCard artifact={a} size={size} onIntent={onIntent} />;
     case 'assembly':

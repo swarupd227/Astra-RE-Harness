@@ -792,6 +792,8 @@ public sealed class CopilotOrchestrator
         "get_flow_board" => "Reading the flow board",
         "get_validation_results" => "Loading the gate results",
         "get_quality_report" => "Putting the quality report together",
+        "explain_quality_findings" => "Explaining the quality findings",
+        "accept_quality_risk" => "Recording the risk decision",
         "survey_corpus" => "Starting the pattern survey",
         "extract_spec" => "Starting the spec draft",
         "route_for_review" => "Routing for review",

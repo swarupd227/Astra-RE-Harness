@@ -47,6 +47,7 @@ const KINDS: Record<string, KindMeta> = {
   assembly: { label: 'Assembled application', icon: Package },
   qualityReport: { label: 'Quality report', icon: ShieldCheck },
   qualityRollup: { label: 'Quality report', icon: ShieldCheck },
+  qualityTriage: { label: 'Quality findings explained', icon: ShieldCheck },
 };
 
 export function artifactKindLabel(kind: string): string {
@@ -103,6 +104,8 @@ export function artifactTitle(artifact: Artifact): string {
     }
     case 'qualityRollup':
       return str(p.programme) ? `Quality report · ${str(p.programme)}` : 'Quality report';
+    case 'qualityTriage':
+      return str(p.routine) ? `Quality findings explained · ${str(p.routine)}` : 'Quality findings explained';
     default:
       return artifact.kind;
   }
@@ -126,6 +129,10 @@ export function artifactLink(artifact: Artifact): { label: string; href: string 
     case 'gateResults':
     case 'qualityReport':
       return ref ? { label: 'Open validation report', href: `/scaffolds/${ref}/validation` } : null;
+    case 'qualityTriage': {
+      const sid = str(p.scaffoldId);
+      return sid ? { label: 'Open validation report', href: `/scaffolds/${sid}/validation` } : null;
+    }
     case 'scaffoldTree':
       return ref ? { label: 'Open scaffold', href: `/scaffolds/${ref}` } : null;
     case 'runProgress': {

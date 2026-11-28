@@ -28,6 +28,8 @@ public sealed class AppDbContext : DbContext
     public DbSet<Scaffold> Scaffolds => Set<Scaffold>();
     public DbSet<ValidationRun> ValidationRuns => Set<ValidationRun>();
     public DbSet<ModuleAssembly> ModuleAssemblies => Set<ModuleAssembly>();
+    public DbSet<QualityDecision> QualityDecisions => Set<QualityDecision>();
+    public DbSet<QualityTriageRow> QualityTriages => Set<QualityTriageRow>();
     public DbSet<Comment> Comments => Set<Comment>();
     public DbSet<Notification> Notifications => Set<Notification>();
     public DbSet<NotificationRead> NotificationReads => Set<NotificationRead>();
@@ -537,6 +539,46 @@ public sealed class AppDbContext : DbContext
             b.Property(x => x.CreatedAt).HasColumnName("created_at");
             b.Property(x => x.CompletedAt).HasColumnName("completed_at");
             b.HasIndex(x => new { x.CorpusId, x.CreatedAt });
+        });
+
+        modelBuilder.Entity<QualityDecision>(b =>
+        {
+            b.ToTable("quality_decisions");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.Id).HasColumnName("id");
+            b.Property(x => x.ScaffoldId).HasColumnName("scaffold_id");
+            b.Property(x => x.FindingKey).HasColumnName("finding_key").HasMaxLength(64).IsRequired();
+            b.Property(x => x.Rule).HasColumnName("rule").HasMaxLength(200).IsRequired();
+            b.Property(x => x.File).HasColumnName("file").HasMaxLength(1024).IsRequired();
+            b.Property(x => x.Line).HasColumnName("line");
+            b.Property(x => x.Message).HasColumnName("message").HasColumnType("text").IsRequired();
+            b.Property(x => x.Severity).HasColumnName("severity").HasMaxLength(32).IsRequired();
+            b.Property(x => x.Decision).HasColumnName("decision").HasMaxLength(32).IsRequired();
+            b.Property(x => x.Reason).HasColumnName("reason").HasColumnType("text").IsRequired();
+            b.Property(x => x.DecidedBy).HasColumnName("decided_by").HasMaxLength(200).IsRequired();
+            b.Property(x => x.DecidedByPersona).HasColumnName("decided_by_persona").HasMaxLength(32).IsRequired();
+            b.Property(x => x.DecidedAt).HasColumnName("decided_at");
+            b.Property(x => x.ValidationRunId).HasColumnName("validation_run_id");
+            b.Property(x => x.RevokedAt).HasColumnName("revoked_at");
+            b.Property(x => x.RevokedBy).HasColumnName("revoked_by").HasMaxLength(200);
+            b.Property(x => x.RevokeReason).HasColumnName("revoke_reason").HasColumnType("text");
+            b.HasIndex(x => new { x.ScaffoldId, x.FindingKey });
+        });
+
+        modelBuilder.Entity<QualityTriageRow>(b =>
+        {
+            b.ToTable("quality_triage");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.Id).HasColumnName("id");
+            b.Property(x => x.ValidationRunId).HasColumnName("validation_run_id");
+            b.Property(x => x.ScaffoldId).HasColumnName("scaffold_id");
+            b.Property(x => x.ItemsJson).HasColumnName("items_json").HasColumnType("jsonb").IsRequired();
+            b.Property(x => x.Model).HasColumnName("model").HasMaxLength(100).IsRequired();
+            b.Property(x => x.LlmCallId).HasColumnName("llm_call_id");
+            b.Property(x => x.CostUsd).HasColumnName("cost_usd").HasPrecision(12, 6);
+            b.Property(x => x.CreatedBy).HasColumnName("created_by").HasMaxLength(200);
+            b.Property(x => x.CreatedAt).HasColumnName("created_at");
+            b.HasIndex(x => new { x.ValidationRunId, x.CreatedAt });
         });
 
         modelBuilder.Entity<ValidationRun>(b =>

@@ -242,6 +242,8 @@ public sealed class MockCopilotBrain : ICopilotBrain
         "run_gate" => "running the gate",
         "sign_all_in_review" => "preparing the bulk sign-off",
         "get_quality_report" => "putting the quality report together",
+        "explain_quality_findings" => "explaining the quality findings",
+        "accept_quality_risk" => "preparing the risk decision",
         "list_programmes" => "listing the programmes",
         "read_routine" => "reading the code unit",
         "get_spec" => "loading the spec",
@@ -299,6 +301,22 @@ public sealed class MockCopilotBrain : ICopilotBrain
         // "Quality report for X" reads the stored proof; it must win over the quality gate (an action) below.
         if (Regex.IsMatch(t, @"\bquality (report|certificate|evidence|proof)\b|\bproof of (the )?(quality|checks)\b|\bwhat checks (were|have been) (run|done)\b"))
             return ("get_quality_report", new { subroutineId = name ?? "", scope = Regex.IsMatch(t, @"\b(programme|project|portfolio|every routine|all routines)\b") && name is null ? "programme" : "routine" });
+        // A person's decision on a quality finding ("accept the risk of RUFF-B904 in service.py for `X` because …").
+        if (Regex.IsMatch(t, @"\baccept (the )?risk\b|\bfalse positive\b"))
+        {
+            var rule = Regex.Match(text, @"\b([A-Z][A-Z0-9]*(?:-[A-Za-z0-9]+)+)\b").Groups[1].Value;
+            var file = Regex.Match(text, @"\bin\s+`?([\w./-]+\.[A-Za-z]{1,5})\b").Groups[1].Value;
+            var line = Regex.Match(t, @"\bline\s+(\d+)\b").Groups[1].Value;
+            var reason = Regex.Match(text, @"\b(?:because|reason:?)\s+(.+)$", RegexOptions.IgnoreCase).Groups[1].Value.Trim();
+            return ("accept_quality_risk", new
+            {
+                subroutineId = quoted ?? "", rule, file, line = line.Length > 0 ? int.Parse(line) : (int?)null,
+                decision = t.Contains("false positive") ? "false-positive" : "accept-risk", reason,
+            });
+        }
+        // "Explain the quality findings for X" / "triage the findings": the triage agent, before the gate itself.
+        if (Regex.IsMatch(t, @"\b(explain|triage|walk me through|what do)\b.*\bfindings\b|\btriage\b.*\bquality\b"))
+            return ("explain_quality_findings", new { subroutineId = name ?? "" });
         if (Regex.IsMatch(t, @"\b(programmes|projects|corpora|every programme|all programmes)\b")) return ("list_programmes", new { });
         if (Regex.IsMatch(t, @"\bassess(ment)?\b")) return ("run_assessment", new { });
         if (Regex.IsMatch(t, @"\bmigration plan\b|\bwaves?\b"))

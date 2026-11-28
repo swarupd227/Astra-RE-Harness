@@ -163,6 +163,48 @@ public static class ValidationEndpoints
             return Results.Ok(rollup);
         });
 
+        // ─── Quality triage: plain-language reading of a run's findings (advisory) ─
+        app.MapGet("/api/v1/validation-runs/{id:guid}/triage", async (Guid id, DevPersonaContext persona,
+            Astra.Api.Validation.Quality.QualityTriageService triage, CancellationToken ct) =>
+            await triage.GetAsync(id, persona.Persona is Persona.Sme or Persona.Admin, ct) is { } t ? Results.Ok(t) : NotFound("triage.not_found"));
+
+        app.MapPost("/api/v1/validation-runs/{id:guid}/triage", async (Guid id, AppDbContext db, DevPersonaContext persona,
+            Astra.Api.Validation.Quality.QualityTriageService triage, CancellationToken ct) =>
+        {
+            if (persona.Persona == Persona.Observer)
+                return Forbid("auth.observer_read_only", "Observers can read a triage but not ask for one.");
+            var run = await db.ValidationRuns.AsNoTracking().FirstOrDefaultAsync(r => r.Id == id, ct);
+            if (run is null) return NotFound("validation_run.not_found");
+            if (run.Stage != QualityValidator.Stage)
+                return BadRequest("triage.not_quality", "Only a quality gate run has findings to triage.");
+            return Results.Ok(await triage.TriageAsync(run, persona.DisplayName, persona.Persona is Persona.Sme or Persona.Admin, ct));
+        });
+
+        // ─── People's decisions on quality findings (accept the risk / false positive, with a reason) ─
+        app.MapGet("/api/v1/scaffolds/{id:guid}/quality-decisions", async (Guid id,
+            Astra.Api.Validation.Quality.QualityDecisionService decisions, CancellationToken ct) =>
+            Results.Ok(new { scaffoldId = id, decisions = await decisions.ListAsync(id, ct) }));
+
+        app.MapPost("/api/v1/scaffolds/{id:guid}/quality-decisions", async (Guid id, QualityDecisionRequest body, DevPersonaContext persona,
+            Astra.Api.Validation.Quality.QualityDecisionService decisions, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(body.Rule) || string.IsNullOrWhiteSpace(body.File))
+                return BadRequest("quality.decision_invalid", "Name the finding by its rule and file.");
+            var o = await decisions.RecordAsync(id, body.Rule, body.File, body.Line, body.Decision ?? "", body.Reason, persona, ct);
+            return o.Error is null
+                ? Results.Ok(new { scaffoldId = id, recorded = o.Recorded, note = "It stops counting from the next quality run." })
+                : Results.Json(new { error = new { code = o.ErrorCode, message = o.Error } }, statusCode: o.Status);
+        });
+
+        app.MapPost("/api/v1/quality-decisions/{id:guid}/revoke", async (Guid id, QualityRevokeRequest? body, DevPersonaContext persona,
+            Astra.Api.Validation.Quality.QualityDecisionService decisions, CancellationToken ct) =>
+        {
+            var o = await decisions.RevokeAsync(id, body?.Reason, persona, ct);
+            return o.Error is null
+                ? Results.Ok(new { decision = o.Recorded[0] })
+                : Results.Json(new { error = new { code = o.ErrorCode, message = o.Error } }, statusCode: o.Status);
+        });
+
         // ─── Fix until green: the bounded regenerate-and-re-gate loop (background) ─
         app.MapPost("/api/v1/scaffolds/{id:guid}/autofix", async (
             Guid id,
@@ -600,6 +642,9 @@ public static class ValidationEndpoints
         startedAt = r.StartedAt,
         completedAt = r.CompletedAt,
     };
+
+    public sealed record QualityDecisionRequest(string Rule, string File, int? Line, string? Decision, string? Reason);
+    public sealed record QualityRevokeRequest(string? Reason);
 
     private static IResult NotFound(string code) =>
         Results.NotFound(new { error = new { code } });

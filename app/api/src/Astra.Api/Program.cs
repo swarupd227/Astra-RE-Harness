@@ -354,6 +354,8 @@ builder.Services.AddScoped<Astra.Api.Validation.TestPackGenerator>();
 builder.Services.AddScoped<Astra.Api.Validation.TestPackValidator>();
 builder.Services.AddScoped<Astra.Api.Validation.QualityValidator>();
 builder.Services.AddScoped<Astra.Api.Validation.Quality.QualityReportService>();
+builder.Services.AddScoped<Astra.Api.Validation.Quality.QualityTriageService>();
+builder.Services.AddScoped<Astra.Api.Validation.Quality.QualityDecisionService>();
 builder.Services.AddSingleton<Astra.Api.Validation.Quality.QualityReviewer>();
 builder.Services.AddSingleton<Astra.Api.Validation.PhpEquivalence.EquivalenceSeedWriter>();
 builder.Services.AddSingleton<Astra.Api.Copilot.AutoFixService>();
@@ -666,6 +668,42 @@ using (var scope = app.Services.CreateScope())
                 completed_at       timestamptz    NULL
             );
             CREATE INDEX IF NOT EXISTS ix_assemblies_corpus_created ON assemblies (corpus_id, created_at);
+            """);
+        // Quality triage — a person's decision on a quality finding (accepted risk / false positive, with a reason;
+        // revoked, never deleted) and the triage agent's plain-language reading of a run's findings.
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS quality_decisions (
+                id                  uuid           PRIMARY KEY,
+                scaffold_id         uuid           NOT NULL,
+                finding_key         varchar(64)    NOT NULL,
+                rule                varchar(200)   NOT NULL,
+                file                varchar(1024)  NOT NULL,
+                line                integer        NULL,
+                message             text           NOT NULL,
+                severity            varchar(32)    NOT NULL,
+                decision            varchar(32)    NOT NULL,
+                reason              text           NOT NULL,
+                decided_by          varchar(200)   NOT NULL,
+                decided_by_persona  varchar(32)    NOT NULL,
+                decided_at          timestamptz    NOT NULL DEFAULT now(),
+                validation_run_id   uuid           NULL,
+                revoked_at          timestamptz    NULL,
+                revoked_by          varchar(200)   NULL,
+                revoke_reason       text           NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_quality_decisions_scaffold_key ON quality_decisions (scaffold_id, finding_key);
+            CREATE TABLE IF NOT EXISTS quality_triage (
+                id                 uuid           PRIMARY KEY,
+                validation_run_id  uuid           NOT NULL,
+                scaffold_id        uuid           NOT NULL,
+                items_json         jsonb          NOT NULL,
+                model              varchar(100)   NOT NULL,
+                llm_call_id        uuid           NULL,
+                cost_usd           numeric(12,6)  NOT NULL DEFAULT 0,
+                created_by         varchar(200)   NULL,
+                created_at         timestamptz    NOT NULL DEFAULT now()
+            );
+            CREATE INDEX IF NOT EXISTS ix_quality_triage_run_created ON quality_triage (validation_run_id, created_at);
             """);
         // WS7 K7 — the claims read from narrative evidence, checked against structured evidence (one document per version).
         await db.Database.ExecuteSqlRawAsync("""

@@ -88,7 +88,7 @@ three words.
 ## The card registry (`src/workspace/artifacts/`)
 
 `funnel · runProgress · routineList · clusterGrid · specSummary · programmeList · routine · gateResults ·
-scaffoldTree · planWaves · flowBoard · assessment · docSection · workRun · reviewQueue · assembly · qualityReport · qualityRollup · text`. A card renders from `{kind, refId, props}` in the
+scaffoldTree · planWaves · flowBoard · assessment · docSection · workRun · reviewQueue · assembly · qualityReport · qualityRollup · qualityTriage · text`. A card renders from `{kind, refId, props}` in the
 message's `artifacts`; the same component powers the card size, the pane size, and (where one exists) the
 page. Props contracts live in `ArtifactBuilders.cs`; the frontend must be defensive (`props.items ?? []`).
 `workRun` (many agents across many routines) and `reviewQueue` (specs waiting for an SME) keep themselves current
@@ -102,6 +102,12 @@ each gate, each check with its tool and version (including checks that did not r
 tests and the verdict, built only from gate runs on the current version of the code (`Validation/Quality/QualityReport.cs`);
 it downloads as PDF (`GET /api/v1/scaffolds/{id}/quality-report.pdf`). `qualityRollup` is the programme view
 (`GET /api/v1/corpora/{id}/quality-report[?format=pdf]`).
+`qualityTriage` ("explain the quality findings for X", tool `explain_quality_findings`) is the triage agent's plain-language
+reading of the latest quality run: per finding what it means, what could go wrong, and a recommendation (fix / could
+accept the risk / likely a false positive). It is advisory. A person decides: "accept the risk of RULE in file for `X`
+because …" (tool `accept_quality_risk`, SME or Admin only, reason required, never on an AI finding) or *Accept the risk…*
+on the validation report. An accepted finding stops counting from the next quality run; the quality report shows who
+accepted it, when and why; a decision is revoked, never deleted (`Validation/Quality/QualityDecisions.cs`).
 
 ## Citations and evidence (`src/evidence/`)
 

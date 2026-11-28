@@ -140,8 +140,13 @@ public sealed class QualityValidator
                 .ThenBy(f => f.File, StringComparer.Ordinal).ThenBy(f => f.Line ?? 0).ToList();
             var summary = QualityRules.Summarise(findings);
             // The verdict and its sentence come from the deterministic checks (rules and tools); the reviewer's
-            // findings are counted separately.
-            var ruleSummary = QualityRules.Summarise(findings.Where(f => f.Source != "ai").ToList());
+            // findings are counted separately, and a finding an SME or Admin accepted (with a reason) no longer counts.
+            var decisions = QualityDecisions.Active(await _db.QualityDecisions.AsNoTracking()
+                .Where(d => d.ScaffoldId == scaffold.Id && d.RevokedAt == null).ToListAsync(ct));
+            var counted = QualityDecisions.Counted(findings, decisions);
+            var ruleSummary = QualityRules.Summarise(counted);
+            QualityDecision? DecisionFor(QualityFinding f) => decisions.TryGetValue(QualityDecisions.FindingKey(f), out var d) ? d : null;
+            var acceptedCount = findings.Count(f => f.Source != "ai" && DecisionFor(f) is not null);
 
             var report = new StringBuilder();
             report.AppendLine($"=== quality === {scaffold.TargetPlatform} · {files.Count} files · {findings.Count} findings · {summary.Blocking} blocking");
@@ -153,7 +158,8 @@ public sealed class QualityValidator
                 report.AppendLine($"  AI review: {review.Status} · {review.Findings.Count} kept of {review.Proposed} proposed{(review.Note is null ? "" : $" · {review.Note}")}");
             foreach (var f in findings)
             {
-                report.AppendLine(QualityRules.FormatLine(f) + (f.Source == "ai" ? "  [AI review, advisory]" : f.Source == "tool" ? "  [tool]" : ""));
+                report.AppendLine(QualityRules.FormatLine(f) + (f.Source == "ai" ? "  [AI review, advisory]" : f.Source == "tool" ? "  [tool]" : "")
+                    + (DecisionFor(f) is { } dd ? $"  [{dd.Decision} by {dd.DecidedBy}: {dd.Reason}]" : ""));
                 report.AppendLine($"    why: {f.Why}");
                 report.AppendLine($"    fix: {f.Fix}");
             }
@@ -164,7 +170,8 @@ public sealed class QualityValidator
             run.MetricsJson = JsonSerializer.Serialize(new
             {
                 total = summary.Total,
-                blocking = summary.Blocking,
+                blocking = ruleSummary.Blocking,
+                accepted = acceptedCount,
                 bySeverity = summary.BySeverity,
                 byCategory = summary.ByCategory,
                 fileCount = files.Count,
@@ -174,6 +181,11 @@ public sealed class QualityValidator
                 {
                     rule = f.Rule, category = f.Category, severity = f.Severity, file = f.File, line = f.Line,
                     message = f.Message, why = f.Why, fix = f.Fix, source = f.Source, specClaimId = f.SpecClaimId,
+                    findingKey = QualityDecisions.FindingKey(f),
+                    decision = f.Source == "ai" || DecisionFor(f) is not { } d ? null : new
+                    {
+                        id = d.Id, kind = d.Decision, reason = d.Reason, by = d.DecidedBy, persona = d.DecidedByPersona, at = d.DecidedAt,
+                    },
                 }),
                 sbom = sbomUri is null ? null : new { components = deps.Count, ecosystems = deps.Select(d => d.Ecosystem).Distinct().ToArray() },
                 sbomUri,
@@ -186,7 +198,8 @@ public sealed class QualityValidator
             });
             run.Status = ruleSummary.Passed ? "PASSED" : "FAILED";
             run.ErrorCode = ruleSummary.Passed ? null : "quality.blocking_findings";
-            run.Summary = SummaryLine(ruleSummary) + (review is { Status: "reviewed" } r
+            run.Summary = (acceptedCount > 0 && ruleSummary.Total == 0 ? "No open findings" : SummaryLine(ruleSummary))
+                + (acceptedCount > 0 ? $" · {acceptedCount} accepted by a reviewer" : "") + (review is { Status: "reviewed" } r
                 ? $" · AI review: {r.Findings.Count} finding{(r.Findings.Count == 1 ? "" : "s")}"
                 : "");
             run.CompletedAt = DateTimeOffset.UtcNow;

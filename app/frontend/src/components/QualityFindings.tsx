@@ -1,7 +1,20 @@
 import { formatState } from '@/workspace/format';
-import { useMemo, useState } from 'react';
-import { Loader2, ShieldAlert } from 'lucide-react';
-import { API_BASE, type QualityCategory, type QualityFinding, type QualityMetrics, type QualitySeverity, type ValidationRun } from '@/lib/api';
+import { useEffect, useMemo, useState } from 'react';
+import { Loader2, ShieldAlert, Sparkles } from 'lucide-react';
+import {
+  API_BASE,
+  ApiError,
+  api,
+  getPersona,
+  type QualityCategory,
+  type QualityDecision,
+  type QualityDecisionKind,
+  type QualityFinding,
+  type QualityMetrics,
+  type QualitySeverity,
+  type QualityTriage,
+  type ValidationRun,
+} from '@/lib/api';
 import { Card, CardBody } from '@/components/Card';
 import { withToken } from '@/lib/auth';
 import { Badge } from '@/components/Badge';
@@ -25,7 +38,18 @@ const TOOL_LABELS: Record<string, string> = {
   dependencies: 'Known vulnerabilities (OSV.dev)',
   'java-tools': 'Java tools',
   'python-tools': 'Python tools',
+  eslint: 'ESLint',
+  'js-tools': 'ESLint',
+  'dotnet-analyzers': '.NET analyzers',
 };
+
+const RECOMMENDATION: Record<string, { label: string; className: string }> = {
+  fix: { label: 'Fix it', className: 'bg-status-fail/15 text-status-fail' },
+  'accept-risk': { label: 'Could accept the risk', className: 'bg-status-warn/15 text-status-warn' },
+  'likely-false-positive': { label: 'Likely a false positive', className: 'bg-status-info/15 text-status-info' },
+};
+
+type TriageItem = QualityTriage['items'][number];
 
 const SEVERITY_TEXT: Record<QualitySeverity, string> = {
   blocker: 'text-status-fail',
@@ -74,6 +98,48 @@ export function QualityFindingsCard({
     : latest;
   const [category, setCategory] = useState<QualityCategory | 'all'>('all');
   const [open, setOpen] = useState<string | null>(null);
+  const persona = getPersona();
+  const canDecide = persona === 'sme' || persona === 'admin';
+  const [triage, setTriage] = useState<QualityTriage | null>(null);
+  const [triaging, setTriaging] = useState(false);
+  const [triageError, setTriageError] = useState<string | null>(null);
+  const [decisions, setDecisions] = useState<QualityDecision[]>([]);
+  const runId = run?.id;
+  const scaffoldId = run?.scaffoldId;
+
+  // The run's latest triage (if someone asked for one) and the decisions made since, so a row shows both.
+  useEffect(() => {
+    setTriage(null);
+    if (!runId) return;
+    let live = true;
+    api.getQualityTriage(runId).then((t) => live && setTriage(t)).catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [runId]);
+  const reloadDecisions = () => {
+    if (!scaffoldId) return;
+    api.listQualityDecisions(scaffoldId).then((r) => setDecisions(r.decisions)).catch(() => undefined);
+  };
+  useEffect(reloadDecisions, [scaffoldId]);
+
+  const explain = async () => {
+    if (!runId) return;
+    setTriaging(true);
+    setTriageError(null);
+    try {
+      setTriage(await api.triageQualityRun(runId));
+    } catch (e) {
+      setTriageError(e instanceof ApiError ? e.message : 'The findings could not be explained.');
+    } finally {
+      setTriaging(false);
+    }
+  };
+  const triageByKey = useMemo(() => new Map((triage?.items ?? []).map((i) => [i.findingKey, i])), [triage]);
+  const activeByKey = useMemo(
+    () => new Map(decisions.filter((d) => !d.revokedAt).map((d) => [d.findingKey, d])),
+    [decisions],
+  );
   const findings = useMemo(
     () => (metrics?.findings ?? []).filter((f) => category === 'all' || f.category === category),
     [metrics, category],
@@ -149,6 +215,26 @@ export function QualityFindingsCard({
                 Quality report (PDF): every check, tool version and finding
               </a>
             )}
+            {metrics && metrics.total > 0 && persona !== 'observer' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="secondary" onClick={explain} disabled={triaging} data-testid="quality-explain">
+                  {triaging ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Sparkles className="h-4 w-4" aria-hidden="true" />}
+                  {triage ? 'Explain again' : 'Explain the findings'}
+                </Button>
+                {triage && (
+                  <span className="text-caption text-ink-tertiary" data-testid="quality-triage-meta">
+                    Plain-language notes by {triage.model}
+                    {triage.costUsd > 0 && ` · US$ ${triage.costUsd.toFixed(3)}`} · advisory: a person decides
+                  </span>
+                )}
+                {triageError && <span className="text-caption text-status-fail">{triageError}</span>}
+              </div>
+            )}
+            {(metrics?.accepted ?? 0) > 0 && (
+              <p className="text-caption text-ink-tertiary" data-testid="quality-accepted-count">
+                {metrics?.accepted} finding{metrics?.accepted === 1 ? '' : 's'} accepted by a reviewer on this run; they do not count towards the verdict.
+              </p>
+            )}
             {metrics?.aiReview && (
               <p className="text-caption text-ink-tertiary" data-testid="quality-ai-review">
                 {metrics.aiReview.status === 'reviewed'
@@ -189,7 +275,18 @@ export function QualityFindingsCard({
                 </div>
                 <ul className="divide-y divide-line-subtle rounded-md border border-line-subtle" data-testid="quality-findings">
                   {findings.map((f, i) => (
-                    <FindingRow key={`${f.rule}-${f.file}-${f.line}-${i}`} finding={f} open={open === `${i}`} onToggle={() => setOpen(open === `${i}` ? null : `${i}`)} />
+                    <FindingRow
+                      key={`${f.rule}-${f.file}-${f.line}-${i}`}
+                      index={i}
+                      finding={f}
+                      open={open === `${i}`}
+                      onToggle={() => setOpen(open === `${i}` ? null : `${i}`)}
+                      triage={f.findingKey ? triageByKey.get(f.findingKey) : undefined}
+                      decision={f.findingKey ? activeByKey.get(f.findingKey) : undefined}
+                      canDecide={canDecide}
+                      scaffoldId={run.scaffoldId}
+                      onDecided={reloadDecisions}
+                    />
                   ))}
                   {findings.length === 0 && <li className="px-3 py-3 text-caption text-ink-tertiary">Nothing in this category.</li>}
                 </ul>
@@ -205,16 +302,89 @@ export function QualityFindingsCard({
   );
 }
 
-function FindingRow({ finding: f, open, onToggle }: { finding: QualityFinding; open: boolean; onToggle: () => void }) {
+function FindingRow({
+  index,
+  finding: f,
+  open,
+  onToggle,
+  triage,
+  decision,
+  canDecide,
+  scaffoldId,
+  onDecided,
+}: {
+  index: number;
+  finding: QualityFinding;
+  open: boolean;
+  onToggle: () => void;
+  triage: TriageItem | undefined;
+  decision: QualityDecision | undefined;
+  canDecide: boolean;
+  scaffoldId: string;
+  onDecided: () => void;
+}) {
+  const [deciding, setDeciding] = useState(false);
+  const [kind, setKind] = useState<QualityDecisionKind>('accept-risk');
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // The live decision (it may have been made after this run, and then applies from the next run), else the one
+  // this run recorded.
+  const shown = decision
+    ? { kind: decision.decision, reason: decision.reason, by: decision.decidedBy, id: decision.id, sinceRun: !f.decision }
+    : f.decision
+      ? { kind: f.decision.kind, reason: f.decision.reason, by: f.decision.by, id: f.decision.id, sinceRun: false }
+      : null;
+  const rec = triage ? RECOMMENDATION[triage.recommendation] : undefined;
+
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.decideQualityFinding(scaffoldId, { rule: f.rule, file: f.file, line: f.line, decision: kind, reason: reason.trim() });
+      setDeciding(false);
+      setReason('');
+      onDecided();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'The decision could not be recorded.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const revoke = async () => {
+    if (!shown) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.revokeQualityDecision(shown.id, 'Revoked from the validation report');
+      onDecided();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'The decision could not be revoked.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <li>
       <button type="button" onClick={onToggle} aria-expanded={open} className="flex w-full items-start gap-3 px-3 py-2 text-left hover:bg-sunken">
-        <span className={`w-16 shrink-0 font-mono text-caption ${SEVERITY_TEXT[f.severity]}`}>{f.severity}</span>
+        <span className={`w-16 shrink-0 font-mono text-caption ${shown ? 'text-ink-tertiary line-through' : SEVERITY_TEXT[f.severity]}`}>{f.severity}</span>
         <span className="min-w-0 flex-1">
           <span className="block text-body text-ink-primary">
             {f.message}
             {f.source === 'ai' && (
               <span className="ml-2 rounded-sm bg-status-info/15 px-1.5 py-0.5 align-middle font-mono text-[10px] text-status-info">AI review</span>
+            )}
+            {rec && (
+              <span className={`ml-2 rounded-sm px-1.5 py-0.5 align-middle text-[10px] ${rec.className}`} data-testid="quality-recommendation">
+                {rec.label}
+              </span>
+            )}
+            {shown && (
+              <span className="ml-2 rounded-sm bg-volt/10 px-1.5 py-0.5 align-middle text-[10px] text-ink-primary" data-testid="quality-decision-badge">
+                {shown.kind === 'false-positive' ? 'False positive' : 'Risk accepted'}
+                {shown.sinceRun && ' · from the next run'}
+              </span>
             )}
           </span>
           <span className="block truncate font-mono text-caption text-ink-tertiary">
@@ -224,8 +394,73 @@ function FindingRow({ finding: f, open, onToggle }: { finding: QualityFinding; o
       </button>
       {open && (
         <div className="space-y-1 px-3 pb-3 pl-[5.75rem] text-caption">
+          {triage && (
+            <div className="space-y-0.5 rounded-md border border-line-subtle bg-sunken px-2 py-1.5" data-testid={`quality-triage-note-${index}`}>
+              <p className="text-ink-primary"><span className="text-ink-tertiary">In plain words: </span>{triage.plain}</p>
+              {triage.impact && <p className="text-ink-secondary"><span className="text-ink-tertiary">If left: </span>{triage.impact}</p>}
+              {triage.rationale && <p className="text-ink-secondary"><span className="text-ink-tertiary">Why this advice: </span>{triage.rationale}</p>}
+            </div>
+          )}
           <p className="text-ink-secondary"><span className="text-ink-tertiary">Why it matters: </span>{f.why}</p>
           <p className="text-ink-secondary"><span className="text-ink-tertiary">Fix: </span>{f.fix}</p>
+          {shown && (
+            <p className="text-ink-secondary" data-testid="quality-decision-reason">
+              <span className="text-ink-tertiary">{shown.kind === 'false-positive' ? 'Marked a false positive' : 'Risk accepted'} by {shown.by}: </span>
+              {shown.reason}
+              {canDecide && (
+                <button
+                  type="button"
+                  onClick={revoke}
+                  disabled={busy}
+                  className="ml-2 text-ink-secondary underline underline-offset-2 hover:text-ink-primary"
+                  data-testid="quality-revoke"
+                >
+                  Revoke
+                </button>
+              )}
+            </p>
+          )}
+          {canDecide && !shown && f.source !== 'ai' && !deciding && (
+            <button
+              type="button"
+              onClick={() => setDeciding(true)}
+              className="text-ink-secondary underline underline-offset-2 hover:text-ink-primary"
+              data-testid={`quality-accept-${index}`}
+            >
+              Accept the risk or mark a false positive…
+            </button>
+          )}
+          {deciding && (
+            <div className="space-y-2 rounded-md border border-line-subtle p-2" data-testid="quality-accept-form">
+              <div className="flex gap-3">
+                {(['accept-risk', 'false-positive'] as const).map((k) => (
+                  <label key={k} className="flex items-center gap-1.5 text-ink-secondary">
+                    <input type="radio" name={`decision-${index}`} checked={kind === k} onChange={() => setKind(k)} />
+                    {k === 'accept-risk' ? 'Accept the risk' : 'False positive'}
+                  </label>
+                ))}
+              </div>
+              <textarea
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                rows={2}
+                placeholder="Why (shown in the quality report beside the finding, at least 15 characters)"
+                className="w-full rounded-md border border-line-subtle bg-sunken px-2 py-1 text-caption text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-volt"
+                data-testid="quality-accept-reason"
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <Button onClick={submit} disabled={busy || reason.trim().length < 15} data-testid="quality-accept-submit">
+                  {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                  Record decision
+                </Button>
+                <Button variant="secondary" onClick={() => setDeciding(false)} disabled={busy}>
+                  Cancel
+                </Button>
+                <span className="text-ink-tertiary">It stops counting from the next quality run.</span>
+              </div>
+            </div>
+          )}
+          {error && <p className="text-status-fail">{error}</p>}
         </div>
       )}
     </li>

@@ -1728,6 +1728,27 @@ export const api = {
   // Quality gate: security, coding-standard and maintainability checks on the generated package (reads it; builds nothing).
   validateQuality: (scaffoldId: string) =>
     apiFetch<ValidationRun>(`/api/v1/scaffolds/${scaffoldId}/validate/quality`, { method: 'POST' }),
+  // Quality triage: the triage agent explains a run's findings (advisory); an SME or Admin decides on a finding.
+  getQualityTriage: (runId: string) => apiFetch<QualityTriage>(`/api/v1/validation-runs/${runId}/triage`),
+  triageQualityRun: (runId: string) =>
+    apiFetch<QualityTriage>(`/api/v1/validation-runs/${runId}/triage`, { method: 'POST' }),
+  listQualityDecisions: (scaffoldId: string) =>
+    apiFetch<{ scaffoldId: string; decisions: QualityDecision[] }>(`/api/v1/scaffolds/${scaffoldId}/quality-decisions`),
+  decideQualityFinding: (
+    scaffoldId: string,
+    body: { rule: string; file: string; line: number | null; decision: QualityDecisionKind; reason: string },
+  ) =>
+    apiFetch<{ scaffoldId: string; recorded: QualityDecision[]; note: string }>(`/api/v1/scaffolds/${scaffoldId}/quality-decisions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  revokeQualityDecision: (decisionId: string, reason: string) =>
+    apiFetch<{ decision: QualityDecision }>(`/api/v1/quality-decisions/${decisionId}/revoke`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason }),
+    }),
   // Fix until green: regenerate and re-run compile, tests and quality in a bounded loop (runs in the background).
   startAutoFix: (scaffoldId: string, rounds?: number) =>
     apiFetch<{ runId: string; scaffoldId: string; rounds: number; eventsUrl: string }>(
@@ -1912,8 +1933,61 @@ export type QualityFinding = {
   why: string;
   fix: string;
   /** rule = deterministic check (decides the verdict); ai = the reviewer agent (advisory, verified against the code). */
-  source?: 'rule' | 'ai';
+  source?: 'rule' | 'tool' | 'ai';
   specClaimId?: string | null;
+  /** Identifies the finding across runs (rule, file and message): a person's decision is matched on it. */
+  findingKey?: string;
+  /** An SME's or Admin's decision on it: the risk accepted, or a false positive, with a reason. */
+  decision?: { id: string; kind: QualityDecisionKind; reason: string; by: string; persona: string; at: string } | null;
+};
+
+export type QualityDecisionKind = 'accept-risk' | 'false-positive';
+
+export type QualityDecision = {
+  id: string;
+  scaffoldId: string;
+  findingKey: string;
+  rule: string;
+  file: string;
+  line: number | null;
+  message: string;
+  severity: string;
+  decision: QualityDecisionKind;
+  reason: string;
+  decidedBy: string;
+  decidedByPersona: string;
+  decidedAt: string;
+  revokedAt: string | null;
+  revokedBy: string | null;
+};
+
+export type QualityTriageRecommendation = 'fix' | 'accept-risk' | 'likely-false-positive';
+
+/** The triage agent's plain-language reading of one quality run's findings (advisory). */
+export type QualityTriage = {
+  schema: string;
+  runId: string;
+  scaffoldId: string;
+  routine: string;
+  model: string;
+  costUsd: number;
+  createdAt: string;
+  canDecide: boolean;
+  items: {
+    findingKey: string;
+    rule: string;
+    severity: string;
+    source: string;
+    file: string;
+    line: number | null;
+    message: string;
+    plain: string;
+    impact: string;
+    recommendation: QualityTriageRecommendation;
+    rationale: string;
+    writtenBy: 'ai' | 'rules';
+    decision: { id: string; kind: QualityDecisionKind; reason: string; by: string; at: string } | null;
+  }[];
 };
 
 /** Metrics on a QUALITY ValidationRun. */
@@ -1926,7 +2000,9 @@ export type QualityMetrics = {
   blockOn: QualitySeverity[];
   truncated: boolean;
   findings: QualityFinding[];
-  /** Each analysis tool's run: SpotBugs, PMD, Checkstyle (Java), ruff, bandit (Python), dependencies (OSV.dev). */
+  /** Findings an SME or Admin accepted (or marked false positive); they no longer count towards the verdict. */
+  accepted?: number;
+  /** Each analysis tool's run: SpotBugs, PMD, Checkstyle (Java), ruff, bandit (Python), ESLint, .NET analyzers, dependencies (OSV.dev). */
   tools?: Record<string, { ok: boolean; count: number; durationMs: number; error: string | null }>;
   /** The CycloneDX bill of materials kept with the run, when the package declares libraries. */
   sbom?: { components: number; ecosystems: string[] } | null;
