@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -23,6 +23,7 @@ import {
   type ValidationStatus,
 } from '@/lib/api';
 import { prettySchema } from '@/lib/targetStacks';
+import { openRunStream } from '@/lib/conversations';
 import { QualityFindingsCard } from '@/components/QualityFindings';
 import { Card, CardBody, CardHeader } from '@/components/Card';
 import { Badge } from '@/components/Badge';
@@ -141,14 +142,42 @@ export function ValidationReportPage() {
     },
     onSuccess: refetchRuns,
   });
+  // The loop's own run stream says what it is doing and how it ended — the page follows it instead of guessing with a
+  // timer ("Fixing…" for 30 minutes after a loop that had already stopped).
+  const [autoFixRunId, setAutoFixRunId] = useState<string | null>(null);
+  const [autoFixLine, setAutoFixLine] = useState<string | null>(null);
+  const [autoFixEnd, setAutoFixEnd] = useState<string | null>(null);
   const autoFix = useMutation({
     mutationFn: () => api.startAutoFix(id),
-    onSuccess: () => {
+    onSuccess: (r) => {
       setAutoFixRunning(true);
-      // Stop polling after 30 minutes; the loop narrates its end in the thread either way.
-      window.setTimeout(() => setAutoFixRunning(false), 30 * 60_000);
+      setAutoFixEnd(null);
+      setAutoFixLine(null);
+      setAutoFixRunId(r.runId);
     },
   });
+  useEffect(() => {
+    if (!autoFixRunId) return;
+    let last: string | null = null;
+    const close = openRunStream(
+      autoFixRunId,
+      0,
+      (evt) => {
+        if (evt.message) {
+          last = evt.message;
+          setAutoFixLine(evt.message);
+        }
+        if (evt.type === 'item' || evt.type === 'state') refetchRuns();
+      },
+      () => {
+        setAutoFixRunning(false);
+        setAutoFixEnd(last);
+        refetchRuns();
+      },
+    );
+    return close;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoFixRunId]);
   const quality = useMutation({
     mutationFn: () => api.validateQuality(id),
     onSuccess: refetchRuns,
@@ -301,8 +330,16 @@ export function ValidationReportPage() {
       </div>
 
       {autoFixRunning && (
-        <p className="rounded-md border border-volt/40 bg-volt/10 px-4 py-2 text-body text-ink-primary" data-testid="autofix-running">
-          The fix loop is running: each round regenerates the code with every failure in hand and runs compile, the claim tests and the quality checks again. Results appear below as each round finishes.
+        <div className="rounded-md border border-volt/40 bg-volt/10 px-4 py-2 text-body text-ink-primary" data-testid="autofix-running">
+          <p>
+            The fix loop is running: each round regenerates the code with every failure in hand and runs compile, the claim tests and the quality checks again. Results appear below as each round finishes.
+          </p>
+          {autoFixLine && <p className="mt-1 text-caption text-ink-secondary" data-testid="autofix-progress">{autoFixLine}</p>}
+        </div>
+      )}
+      {!autoFixRunning && autoFixEnd && (
+        <p className="rounded-md border border-line-subtle bg-raised px-4 py-2 text-body text-ink-primary" data-testid="autofix-result">
+          Fix loop finished: {autoFixEnd}
         </p>
       )}
       {autoFix.error && <p className="text-caption text-status-fail">{autoFix.error.message}</p>}

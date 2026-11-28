@@ -515,19 +515,19 @@ E35. **A cut stream ends in "Scaffold failed — network error"** with no retry 
      (an API restart cut it here; nothing was saved). Offer Retry and say what happened.
 E36. **Checks do not start after generation** — Build / Tests / Quality all "not run"; start them (or offer one button).
 E37. **The test card's only action is "Regenerate + run"**, even on a first run.
-E38. **"dotnet test exited 1; no test summary parsed"** — the log shows 23 compile errors (missing `using System.IO;`);
+E38. **(Done)** **"dotnet test exited 1; no test summary parsed"** — the log shows 23 compile errors (missing `using System.IO;`);
      say "Tests did not compile: 23 errors — StringReader/StringWriter not found".
 E39. **"Compile passed" while the test project does not compile** — the compile gate builds src only.
 Fixed during the run: the Java spec was written by the model as a JSON *string* inside a wrapper key
 (`additionalProperties`), so the Extract page's readable rows stayed empty until the end; the reader now unwraps it the
 same way the API's `SpecShape.Unwrap` does (plain, nested object and nested string replayed from the real spec).
-E41. **The fix loop's progress is invisible** — after round 1 nothing on the validation page or in the project thread says
+E41. **(Done)** **The fix loop's progress is invisible** — after round 1 nothing on the validation page or in the project thread says
      what the loop is doing or that it stopped; "Fixing…" is a 30-minute browser timer, not the server's state.
-E42. **Bug: tests that do not compile stop the fix loop as a "platform" error** — the test pack reports ERRORED (not FAILED)
+E42. **(Done)** **Bug: tests that do not compile stop the fix loop as a "platform" error** — the test pack reports ERRORED (not FAILED)
      when the generated tests do not compile, and AutoFixService stops with "the gate could not run … That is the
      platform, not the code". Compile errors in the test project are the code's fault: report FAILED and regenerate with
      the compiler errors in hand.
-E43. **Bug: the .NET test project template has no `<ImplicitUsings>enable</ImplicitUsings>`** (e.g.
+E43. **(Done)** **Bug: the .NET test project template has no `<ImplicitUsings>enable</ImplicitUsings>`** (e.g.
      `Archetypes/dotnet10/canonical-cpp-fmt/tests/Demo.Fmt.Tests.csproj`), while the model writes tests that rely on it —
      every StringReader/StringWriter test fails with CS0246; "Regenerate + run" reproduces it (46 errors). Add it to the
      test csproj of the .NET archetypes, or have the test-pack prompt write explicit usings.

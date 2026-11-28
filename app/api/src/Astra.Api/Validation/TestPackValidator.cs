@@ -245,11 +245,18 @@ public sealed class TestPackValidator
             });
             run.CompletedAt = DateTimeOffset.UtcNow;
 
-            if (total == 0)
+            if (total == 0 && exitCode != 0 && TestBuildFailure.TryRead(log, out var buildErrors, out var firstError))
             {
-                // No tests detected at all — could be a build failure or a
-                // missing test project. Treat as ERRORED so the report-card
-                // page differentiates from "ran but every test failed".
+                // The tests did not compile: the generated code's fault, so FAILED — the fix loop regenerates with the
+                // compiler errors in hand instead of stopping as if the runner were down.
+                run.Status = "FAILED";
+                run.ErrorCode = "test_pack.tests_did_not_compile";
+                run.Summary = TestBuildFailure.Summary(buildErrors, firstError);
+            }
+            else if (total == 0)
+            {
+                // No tests detected at all and no compiler error to blame — a missing test project or a runner that
+                // did not start. ERRORED, so the report-card page differentiates from "ran but every test failed".
                 run.Status = "ERRORED";
                 run.ErrorCode = "test_pack.no_tests_detected";
                 run.Summary = exitCode == 0
@@ -407,7 +414,14 @@ public sealed class TestPackValidator
             });
             run.CompletedAt = DateTimeOffset.UtcNow;
 
-            if (total == 0)
+            if (total == 0 && dotnetExit != 0 && TestBuildFailure.TryRead(dotnetLog, out var backendErrors, out var firstBackendError))
+            {
+                // The back end's tests did not compile: the code's fault (FAILED), so the fix loop can repair it.
+                run.Status = "FAILED";
+                run.ErrorCode = "test_pack.tests_did_not_compile";
+                run.Summary = TestBuildFailure.Summary(backendErrors, firstBackendError);
+            }
+            else if (total == 0)
             {
                 run.Status = "ERRORED";
                 run.ErrorCode = "test_pack.no_tests_detected";
