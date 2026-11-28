@@ -68,8 +68,17 @@ export function TargetSelector({
   const folded = compact ? all.filter((o) => !shown.includes(o)) : [];
   const options = shown;
 
+  // Said before anyone extracts or signs: a language no stack can build yet can be specified, not converted.
+  const noneBuildable = all.length > 0 && !all.some((o) => o.selectable);
+
   return (
     <div data-testid="target-selector" className="space-y-2">
+      {noneBuildable && (
+        <p className="rounded-md border border-status-scaffolded/40 bg-status-warn/10 px-2.5 py-2 text-caption text-ink-primary" data-testid="target-none">
+          No target stack can convert {sourceLanguage ? prettySchema(sourceLanguage) : 'this'} code yet. Specs can still be
+          extracted, reviewed and signed; code generation waits until a production archetype exists for it.
+        </p>
+      )}
       <div className="flex flex-wrap items-baseline gap-x-2 text-caption uppercase tracking-wide text-ink-tertiary">
         <span className="inline-flex items-center gap-1.5">
           <Boxes className="h-3 w-3" aria-hidden="true" />

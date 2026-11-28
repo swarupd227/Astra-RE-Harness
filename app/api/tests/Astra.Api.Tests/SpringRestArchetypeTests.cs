@@ -64,6 +64,17 @@ public class SpringRestArchetypeTests
     }
 
     [Fact]
+    public void A_java_routine_gets_the_production_rest_archetype()
+    {
+        // Java must convert end to end: a Java business method lands on the production REST service archetype…
+        var picked = Archetypes.Value.PickForSubroutine("java-spring", "withdraw", "java")!;
+        Assert.Equal("spring-rest-service", picked.Manifest.Id);
+        Assert.StartsWith("production", picked.Manifest.Status);
+        // …while the names the narrower Java-modernization archetype lists still reach it.
+        Assert.Equal("canonical-java-modernization", Archetypes.Value.PickForSubroutine("java-spring", "WorkOrder", "java")!.Manifest.Id);
+    }
+
+    [Fact]
     public void The_archetype_is_a_real_spring_service_with_contract_tests()
     {
         var a = Archetypes.Value.Get("java-spring", "spring-rest-service")!;
@@ -100,6 +111,7 @@ public class SpringRestArchetypeTests
     [InlineData(null, "php", "java-spring")]
     [InlineData("dotnet8", "php", "dotnet8")]
     [InlineData("react-python", "php", "java-spring")]   // no react-python archetype for php: the language default
+    [InlineData(null, "java", "java-spring")]
     [InlineData(null, "delphi", "dotnet10")]
     [InlineData(null, "nope", "dotnet10")]
     public void The_default_target_follows_the_project_then_the_language(string? project, string language, string expected) =>
@@ -113,6 +125,14 @@ public class SpringRestArchetypeTests
         Assert.Equal(("java-spring", "spring-rest-service"), (target.TargetStack, target.ArchetypeId));
         var dotnet = ScaffoldTargetResolver.Resolve(Archetypes.Value, "php", "show", requested: null, projectTarget: "dotnet8");
         Assert.Equal("dotnet8", dotnet.TargetStack);
+    }
+
+    [Fact]
+    public void A_java_routine_resolves_to_spring_and_is_not_gated()
+    {
+        var target = ScaffoldTargetResolver.Resolve(Archetypes.Value, "java", "withdraw", requested: null);
+        Assert.True(target.Ok, target.Error);
+        Assert.Equal(("java-spring", "spring-rest-service"), (target.TargetStack, target.ArchetypeId));
     }
 
     // ── the scaffold prompt ─────────────────────────────────────────────
@@ -140,6 +160,11 @@ public class SpringRestArchetypeTests
         Assert.Contains("http_contracts", note);
         Assert.Contains("bound", note);
         Assert.Null(AnthropicScaffoldProvider.ScaffoldMappingNote(Prompts.Value, "fortran-f77", "java-spring"));
+
+        var java = AnthropicScaffoldProvider.ScaffoldMappingNote(Prompts.Value, "java", "java-spring");
+        Assert.NotNull(java);
+        Assert.Contains("When the spec has no `http_contracts`", java);
+        Assert.Contains("BigDecimal", java);
     }
 
     // ── the target as a sentence ────────────────────────────────────────

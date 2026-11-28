@@ -104,7 +104,17 @@ export function SpecReviewPage() {
     setTargetStack: onTargetChange,
     overriddenFrom,
     savedOverridesRecommended,
+    options: stackOptions,
+    isLoading: stacksLoading,
   } = useTargetStack(schema, preferredStack);
+  // Generating for a stack that cannot build this language only fails after a page load ("No archetype compatible
+  // with source language …"), so the button says why instead. Unknown while the archetypes load: allow.
+  const chosenStack = stackOptions.find((o) => o.stack === targetStack);
+  const generateBlockedReason = stacksLoading || !stackOptions.length || chosenStack?.selectable
+    ? null
+    : stackOptions.some((o) => o.selectable)
+      ? `${prettyStack(targetStack)} cannot build this code (${chosenStack?.blockedReason ?? 'no archetype for this language'}) — pick another target stack below.`
+      : `No target stack can convert ${prettySchema(schema ?? '')} code yet${chosenStack?.blockedReason ? ` (${chosenStack.blockedReason})` : ''}.`;
   // Workbook VBA goes to a web app, so the stack is a one-line summary and the claims get the room; for other sources
   // the picker and the generation details stay open, as before.
   const officeSource = isOfficeDocumentPath(sub.data?.file?.relativePath);
@@ -381,7 +391,7 @@ export function SpecReviewPage() {
             )}
             {signed && (
               whoami.data?.persona === 'engineer' ? (
-                <ScaffoldCta specId={sp.id} targetStack={targetStack} />
+                <ScaffoldCta specId={sp.id} targetStack={targetStack} blockedReason={generateBlockedReason} />
               ) : (
                 <Button
                   variant="secondary"
@@ -692,7 +702,7 @@ function ClaimCommentsToggle({ specId, claimPath }: { specId: string; claimPath:
  * picker below could never regenerate for a different stack once any one
  * target had already been built.
  */
-function ScaffoldCta({ specId, targetStack }: { specId: string; targetStack: string }) {
+function ScaffoldCta({ specId, targetStack, blockedReason }: { specId: string; targetStack: string; blockedReason?: string | null }) {
   const probe = useQuery({
     queryKey: ['scaffold-by-spec', specId, targetStack],
     queryFn: () => api.getScaffoldForSpec(specId, targetStack).catch(() => null),
@@ -723,6 +733,18 @@ function ScaffoldCta({ specId, targetStack }: { specId: string; targetStack: str
   // omitting it for dotnet8 made an explicit .NET 8 choice indistinguishable
   // from "no choice", and the server's own default then took over.
   const qs = targetStack ? `?target=${encodeURIComponent(targetStack)}` : '';
+  if (blockedReason) {
+    return (
+      <span className="inline-flex flex-col items-end gap-1">
+        <Button variant="secondary" size="md" disabled title={blockedReason} data-testid="scaffold-cta-blocked">
+          <Cog className="h-4 w-4" /> Generate scaffold · {prettyStack(targetStack)}
+        </Button>
+        <span className="max-w-xs text-right text-caption text-ink-secondary" data-testid="scaffold-cta-blocked-reason">
+          {blockedReason}
+        </span>
+      </span>
+    );
+  }
   return (
     <Link to={`/specs/${specId}/scaffold${qs}`}>
       <Button variant="primary" size="md">

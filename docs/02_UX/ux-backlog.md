@@ -494,11 +494,11 @@ E23. **Open questions are "answered" by overwriting the question** (Edit, or "Re
      give questions an Answer field that keeps the question.
 E24. **Citation-integrity check only checks that lines exist**, not that they hold the claim (see E19).
 E25. **Sign dialog does not fit a narrow window** — its Sign button sits below the viewport and the dialog does not scroll.
-E26. **Java project defaults to ".NET 10"**, which cannot build Java; every stack card says "No Java archetype…" and Java
+E26. **(Done)** **Java project defaults to ".NET 10"**, which cannot build Java; every stack card says "No Java archetype…" and Java
      Spring says "Preview — available on request".
-E27. **The dead end is only visible after sign-off** — say at project creation / before extraction that Java can be
+E27. **(Done)** **The dead end is only visible after sign-off** — say at project creation / before extraction that Java can be
      specified but not converted yet.
-E28. **"Generate scaffold · .NET 10" is offered although it cannot work** — disable it with the reason.
+E28. **(Done)** **"Generate scaffold · .NET 10" is offered although it cannot work** — disable it with the reason.
 E29. **Failure copy** — "…contact your Nous representative" (third-party brand), and after the failure the page still says
      "Negotiating provider… Awaiting first file… Streaming…".
 Run 2 — C++ (cpp-calculator, `Calculator::divide`): created (5 s), extracted (1 min 8 s, live rows shown while writing),
