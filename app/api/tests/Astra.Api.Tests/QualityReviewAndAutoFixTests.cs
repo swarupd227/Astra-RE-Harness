@@ -133,6 +133,43 @@ public class QualityReviewAndAutoFixTests
         Assert.True(new AutoFixService.RoundResult([Run("COMPILE", "ERRORED")]).RunnerProblem);
     }
 
+    [Fact]
+    public void With_the_comparison_on_a_round_is_green_only_when_it_behaves_like_the_original()
+    {
+        ValidationRun[] Gates(string eq, int p, int f) =>
+            [Run("COMPILE", "PASSED"), Run("TEST_PACK", "PASSED", new { passed = 10, failed = 0 }), Run("QUALITY", "PASSED"), Run("EQUIVALENCE", eq, new { passed = p, failed = f })];
+        Assert.False(new AutoFixService.RoundResult(Gates("FAILED", 1, 3)).Green);
+        Assert.True(new AutoFixService.RoundResult(Gates("PASSED", 4, 0)).Green);
+        Assert.True(new AutoFixService.RoundResult(Gates("SKIPPED", 0, 0)).Green);   // nothing could run: no regeneration changes that
+        Assert.True(new AutoFixService.RoundResult(Gates("FAILED", 3, 1)).Score > new AutoFixService.RoundResult(Gates("FAILED", 1, 3)).Score);
+        // Behaving like the original never buys back a failing claim test pack.
+        var testsRedEqGreen = new AutoFixService.RoundResult([Run("COMPILE", "PASSED"), Run("TEST_PACK", "FAILED", new { passed = 9, failed = 1 }), Run("QUALITY", "PASSED"), Run("EQUIVALENCE", "PASSED", new { passed = 4, failed = 0 })]);
+        Assert.True(new AutoFixService.RoundResult(Gates("FAILED", 1, 3)).Score > testsRedEqGreen.Score);
+    }
+
+    [Fact]
+    public void A_failed_comparison_becomes_a_repair_instruction_naming_inputs_rows_and_both_results()
+    {
+        var metrics = """
+        {"routine":"getNote","sourceLanguage":"php","javaTarget":{"className":"com.example.notes.NoteService","method":"getNote"},
+         "vectors":[
+          {"id":"V1","status":"PASSED","inputs":{"note_id":1}},
+          {"id":"V2","label":"note_id = 0","status":"FAILED","inputs":{"note_id":0},"request":{"session":{"user_id":1}},
+           "seed":{"notes":[{"note_id":1,"user_id":1,"note_text":"Sample note"}]},
+           "reason":"Java throws NotFoundException (Note not found); PHP returns false."}]}
+        """;
+        var hint = Astra.Api.Validation.PhpEquivalence.EquivalenceRepairHint.Build(metrics)!;
+        Assert.Contains("PHP original `getNote`", hint);
+        Assert.Contains("1 of 2 cases", hint);
+        Assert.Contains("\"note_id\":0", hint);
+        Assert.Contains("session before: {\"user_id\":1}", hint);
+        Assert.Contains("Sample note", hint);
+        Assert.Contains("Java throws NotFoundException", hint);
+        Assert.DoesNotContain("Case V1", hint);
+        Assert.Null(Astra.Api.Validation.PhpEquivalence.EquivalenceRepairHint.Build("""{"vectors":[{"id":"V1","status":"PASSED"}]}"""));
+        Assert.Null(Astra.Api.Validation.PhpEquivalence.EquivalenceRepairHint.Build("not json"));
+    }
+
     [Theory]
     [InlineData("fix `CalculateApiPremium` until it's green", "fix_until_green", null)]
     [InlineData("auto-fix PostJson", "fix_until_green", null)]

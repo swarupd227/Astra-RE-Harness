@@ -37,12 +37,14 @@ public sealed class AutoFixService
         _logger = logger;
     }
 
-    public Guid Start(Guid specId, string routineName, string targetStack, int rounds, Persona persona, string displayName)
+    /// <param name="equivalence">Also run the cross-runtime comparison with the original each round and count its
+    /// differences as failures, so the regeneration is told what the original returns for the same inputs.</param>
+    public Guid Start(Guid specId, string routineName, string targetStack, int rounds, Persona persona, string displayName, bool equivalence = false)
     {
         var runId = Guid.NewGuid();
         rounds = Math.Clamp(rounds, 1, MaxRounds);
-        _bus.State(runId, "validation", "RUNNING", $"Fixing `{routineName}` until its gates are green (up to {rounds} regeneration{(rounds == 1 ? "" : "s")})…");
-        _ = Task.Run(() => RunAsync(runId, specId, routineName, targetStack, rounds, persona, displayName));
+        _bus.State(runId, "validation", "RUNNING", $"Fixing `{routineName}` until its gates are green{(equivalence ? " and it behaves like the original" : "")} (up to {rounds} regeneration{(rounds == 1 ? "" : "s")})…");
+        _ = Task.Run(() => RunAsync(runId, specId, routineName, targetStack, rounds, persona, displayName, equivalence));
         return runId;
     }
 
@@ -50,7 +52,10 @@ public sealed class AutoFixService
     internal sealed record RoundResult(IReadOnlyList<ValidationRun> Runs)
     {
         public ValidationRun? Get(string stage) => Runs.FirstOrDefault(r => r.Stage == stage);
-        public bool Green => Runs.Count > 0 && new[] { "COMPILE", "TEST_PACK", QualityValidator.Stage }.All(s => Get(s)?.Status == "PASSED");
+        // When the round also ran the PHP/Java comparison it must pass too; SKIPPED (no vector could run fairly on both
+        // sides) does not block, because no regeneration can change that.
+        public bool Green => Runs.Count > 0 && new[] { "COMPILE", "TEST_PACK", QualityValidator.Stage }.All(s => Get(s)?.Status == "PASSED")
+            && Get("EQUIVALENCE") is not { Status: not ("PASSED" or "SKIPPED") };
         public bool RunnerProblem => Runs.Any(r => r.Status == "ERRORED");
         public IReadOnlyList<ValidationRun> Failed => Runs.Where(r => r.Status == "FAILED").ToList();
         public int Score => Scoring(this);
@@ -77,6 +82,12 @@ public sealed class AutoFixService
             if (q.Status == "PASSED") score += 1_000;
             score -= Metric(q, "blocking") * 20;
         }
+        // Behaving like the original outranks quality and is worth less than passing the claim tests.
+        if (r.Get("EQUIVALENCE") is { } eq)
+        {
+            if (eq.Status == "PASSED") score += 3_000;
+            score += Metric(eq, "passed") * 100 - Metric(eq, "failed") * 100;
+        }
         return score;
     }
 
@@ -96,10 +107,11 @@ public sealed class AutoFixService
         "COMPILE" => "compile",
         "TEST_PACK" => "test pack",
         "QUALITY" => "quality",
+        "EQUIVALENCE" => "equivalence with the original",
         _ => stage.ToLowerInvariant(),
     };
 
-    private async Task RunAsync(Guid runId, Guid specId, string routineName, string targetStack, int rounds, Persona persona, string displayName)
+    private async Task RunAsync(Guid runId, Guid specId, string routineName, string targetStack, int rounds, Persona persona, string displayName, bool equivalence)
     {
         var ct = _lifetime.ApplicationStopping;
         try
@@ -140,7 +152,7 @@ public sealed class AutoFixService
                     scaffoldId = regenerated;
                 }
 
-                var result = await RunGatesAsync(runId, sp, scaffoldId.Value, ct);
+                var result = await RunGatesAsync(runId, sp, scaffoldId.Value, equivalence, ct);
                 last = result;
                 _bus.Publish(runId, "validation", "gates", "item", new { kind = "autofixRound", round, scaffoldId, score = result.Score, green = result.Green },
                     $"{(round == 0 ? "Starting point" : $"After round {round}")}: {result.Line}");
@@ -151,8 +163,8 @@ public sealed class AutoFixService
                 if (result.Green)
                 {
                     _bus.State(runId, "validation", "SUCCEEDED", round == 0
-                        ? $"`{routineName}` is already green: compile, test pack and quality all pass."
-                        : $"`{routineName}` is green after {round} regeneration{(round == 1 ? "" : "s")}: compile, test pack and quality all pass.");
+                        ? $"`{routineName}` is already green: {result.Line}."
+                        : $"`{routineName}` is green after {round} regeneration{(round == 1 ? "" : "s")}: {result.Line}.");
                     return;
                 }
                 if (result.RunnerProblem)
@@ -167,7 +179,7 @@ public sealed class AutoFixService
                     {
                         _bus.Log(runId, "validation", "restoring", $"Round {round} was worse than round {b.Round}; restoring round {b.Round}'s code and re-running its gates.");
                         await RestoreAsync(runId, sp, db, blob, scaffoldId.Value, best, ct);
-                        result = await RunGatesAsync(runId, sp, scaffoldId.Value, ct);
+                        result = await RunGatesAsync(runId, sp, scaffoldId.Value, equivalence, ct);
                     }
                     _bus.State(runId, "validation", "FAILED",
                         $"Still not green after {rounds} regeneration{(rounds == 1 ? "" : "s")} — this needs a person. What remains: {result.Line}");
@@ -190,7 +202,7 @@ public sealed class AutoFixService
         }
     }
 
-    private async Task<RoundResult> RunGatesAsync(Guid runId, IServiceProvider sp, Guid scaffoldId, CancellationToken ct)
+    private async Task<RoundResult> RunGatesAsync(Guid runId, IServiceProvider sp, Guid scaffoldId, bool equivalence, CancellationToken ct)
     {
         var actor = sp.GetRequiredService<DevPersonaContext>();
         var runs = new List<ValidationRun>();
@@ -202,6 +214,11 @@ public sealed class AutoFixService
             _bus.Log(runId, "validation", "gates", "Generating and running the claim test pack…");
             await sp.GetRequiredService<TestPackGenerator>().GenerateAsync(scaffoldId, actor, ct);
             runs.Add(await sp.GetRequiredService<TestPackValidator>().RunAsync(scaffoldId, actor, ct));
+            if (equivalence)
+            {
+                _bus.Log(runId, "validation", "gates", "Running the code beside the original on the same inputs…");
+                runs.Add(await sp.GetRequiredService<CrossRuntimeValidator>().RunAsync(scaffoldId, actor, ct));
+            }
         }
         _bus.Log(runId, "validation", "gates", "Running the quality checks…");
         runs.Add(await sp.GetRequiredService<QualityValidator>().RunAsync(scaffoldId, actor, ct, aiReview: false));

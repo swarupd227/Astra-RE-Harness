@@ -22,6 +22,12 @@ public static class RepairHints
         var parts = new List<string>();
         foreach (var run in failed.OrderBy(r => StageOrder(r.Stage)))
         {
+            if (run.Stage == "EQUIVALENCE")
+            {
+                parts.Add(PhpEquivalence.EquivalenceRepairHint.Build(run.MetricsJson)
+                          ?? $"The previous attempt behaves differently from the original: {run.Summary}");
+                continue;
+            }
             string? log = null;
             if (run.LogBlobUri is { Length: > 0 } uri)
             {

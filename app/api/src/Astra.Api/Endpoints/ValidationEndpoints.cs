@@ -167,6 +167,7 @@ public static class ValidationEndpoints
         app.MapPost("/api/v1/scaffolds/{id:guid}/autofix", async (
             Guid id,
             int? rounds,
+            bool? equivalence,
             AppDbContext db,
             Astra.Api.Copilot.AutoFixService autofix,
             DevPersonaContext persona,
@@ -181,10 +182,10 @@ public static class ValidationEndpoints
                 return BadRequest("spec.not_signed", "The loop regenerates from the signed spec, so the spec must be signed first.");
             var n = rounds ?? await ValidationPolicyEndpoints.AutoRetryCountAsync(db, ct) ?? Astra.Api.Copilot.AutoFixService.DefaultRounds;
             var runId = autofix.Start(scaffold.SpecId, scaffold.Spec?.Subroutine?.Name ?? scaffold.Id.ToString(), scaffold.TargetPlatform,
-                n, persona.Persona, persona.DisplayName);
+                n, persona.Persona, persona.DisplayName, equivalence == true);
             return Results.Accepted($"/api/v1/runs/{runId}/events", new
             {
-                runId, scaffoldId = id, rounds = Math.Clamp(n, 1, Astra.Api.Copilot.AutoFixService.MaxRounds),
+                runId, scaffoldId = id, equivalence = equivalence == true, rounds = Math.Clamp(n, 1, Astra.Api.Copilot.AutoFixService.MaxRounds),
                 eventsUrl = $"/api/v1/runs/{runId}/events",
             });
         });
