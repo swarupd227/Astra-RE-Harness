@@ -588,6 +588,24 @@ public static class FaithfulConversion
         return result;
     }
 
+    /// <summary>
+    /// In a repair round of a unit converted in parts: the part's previous files when the repair hint names files of
+    /// the failed package but none of this part's (its code compiled and passed; only other parts need the model), else
+    /// null (regenerate it). A hint that names no package file at all regenerates every part. Pure.
+    /// </summary>
+    public static List<PackageFile>? KeepUntouchedPart(string? repairHint, string? filesJson, UnitPart part, string className)
+    {
+        if (string.IsNullOrWhiteSpace(repairHint) || part.Count <= 1) return null;
+        var mine = PreviousPartFiles(filesJson, part, className);
+        if (mine.Count == 0) return null;
+        var all = new List<string>();
+        for (var n = 1; n <= part.Count; n++)
+            all.AddRange(PreviousPartFiles(filesJson, part with { Number = n }, className).Select(f => f.Path));
+        static bool Named(string hint, string path) => hint.Contains(path, StringComparison.OrdinalIgnoreCase);
+        if (!all.Any(p => Named(repairHint, p))) return null;
+        return mine.Any(f => Named(repairHint, f.Path)) ? null : mine;
+    }
+
     public static string PreviousPackageSection(string? filesJson)
     {
         if (string.IsNullOrWhiteSpace(filesJson)) return "";

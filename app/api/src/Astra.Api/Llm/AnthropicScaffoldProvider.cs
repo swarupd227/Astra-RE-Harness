@@ -598,7 +598,15 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
                 : $"Converting {unit.UnitName} 1:1 to C#, part {part.Number} of {parts.Count} " +
                   (part.Number == 1 ? "(declarations)" : $"({part.RoutineNames.Count} routines: {string.Join(", ", part.RoutineNames.Take(4))}{(part.RoutineNames.Count > 4 ? ", …" : "")})"));
 
-            var rendered = _prompts.Render(loaded, FaithfulConversion.PromptVariablesFor(request, unit, exemplar, provenance, mappingTable, part));
+            // A repair round only asks the model again for the parts whose files the gates complained about.
+            if (FaithfulConversion.KeepUntouchedPart(request.RepairHint, request.PreviousPackageFilesJson, part, unit.ClassName) is { } untouched)
+            {
+                yield return Stage("streaming", 2, $"Part {part.Number} of {parts.Count} had no errors; keeping its {untouched.Count} file(s)");
+                written.Add(untouched);
+                continue;
+            }
+
+            var rendered =_prompts.Render(loaded, FaithfulConversion.PromptVariablesFor(request, unit, exemplar, provenance, mappingTable, part));
             var userPrompt = rendered.User;
             if (part.Number > 1)
                 userPrompt += FaithfulConversion.EarlierPartsSection(FaithfulParts.Dedupe(FaithfulConversion.MergeParts(written), unit.ClassName), parts[0].MainFile);

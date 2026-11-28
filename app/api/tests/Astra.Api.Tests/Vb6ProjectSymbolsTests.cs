@@ -162,6 +162,24 @@ public class Vb6ProjectSymbolsTests
         Assert.Equal(["C-1"], FaithfulConversion.PreviousPartFiles(previous, Part(1), "clsX")[0].DerivedFromClaimIds);
     }
 
+    [Fact]
+    public void A_repair_round_only_regenerates_the_parts_the_errors_are_in()
+    {
+        var previous = System.Text.Json.JsonSerializer.Serialize(new object[]
+        {
+            new { path = "src/frmX.cs", content = "main" },
+            new { path = "src/frmX.Part2.cs", content = "p2" },
+            new { path = "src/frmX.Part3.cs", content = "p3" },
+        });
+        FaithfulConversion.UnitPart Part(int n) => new(n, 3, "", "", "[]", [], "src/frmX.cs");
+        const string hint = "COMPILE failed:\n- src/frmX.Part2.cs(295,9): error CS0121: The call is ambiguous";
+        Assert.Equal(["src/frmX.cs"], FaithfulConversion.KeepUntouchedPart(hint, previous, Part(1), "frmX")!.Select(f => f.Path));
+        Assert.Null(FaithfulConversion.KeepUntouchedPart(hint, previous, Part(2), "frmX"));
+        Assert.NotNull(FaithfulConversion.KeepUntouchedPart(hint, previous, Part(3), "frmX"));
+        Assert.Null(FaithfulConversion.KeepUntouchedPart("TEST_PACK failed: 2 tests", previous, Part(1), "frmX"));   // names no file
+        Assert.Null(FaithfulConversion.KeepUntouchedPart(null, previous, Part(1), "frmX"));
+    }
+
     /// <summary>Re-merge a downloaded package with the current rules: set FAITHFUL_PACKAGE_DIR (and FAITHFUL_CLASS);
     /// every src/*.cs file is rewritten in place, so the folder can then be built.</summary>
     [Fact]
