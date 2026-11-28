@@ -534,3 +534,6 @@ E43. **(Done)** **Bug: the .NET test project template has no `<ImplicitUsings>en
 **Outcome:** C++ reached a signed spec, generated .NET 10 code (follows the SME's answers: injected TextReader/TextWriter,
 no new divide-by-zero guard), build passed, quality passed (no findings); the test pack is blocked by E43 and the fix
 loop by E42. Java could not get past sign-off (E26–E28). Both exercise projects are marked Test.
+**Re-run after the fixes (506b954 on Azure, 2026-11-28 16:53–16:55 UTC):** "Fix until green" on the C++ package — round 0
+test pack FAILED "Tests did not compile: 23 errors — CS0246 … 'StringReader' could not be found" (was ERRORED + stop),
+the loop regenerated, round 1: build passed, **all 29 tests passed**, quality passed — the C++ run is green end to end.
