@@ -270,6 +270,50 @@ public static class FaithfulParts
         return ReferenceEquals(rewritten, f.Content) || rewritten == f.Content ? f : f with { Content = rewritten };
     }
 
+    /// <summary>The name of a method or property (a constructor is named after its type).</summary>
+    public static string RoutineName(SyntaxNode n) => n switch
+    {
+        MethodDeclarationSyntax x => x.Identifier.Text,
+        ConstructorDeclarationSyntax x => x.Identifier.Text,
+        PropertyDeclarationSyntax x => x.Identifier.Text,
+        _ => "",
+    };
+
+    /// <summary>
+    /// Puts routines a repair rewrote back into the part they came from: in <paramref name="previous"/>, every member
+    /// of the unit's class named in <paramref name="names"/> (or named like a member of the answer) is replaced, in
+    /// place, by the answer's members of that class; everything else in the file stays byte for byte. Returns null
+    /// when the answer has no members of the class to splice. Pure.
+    /// </summary>
+    public static string? SpliceRoutines(string previous, string answer, string ownClass, IReadOnlyCollection<string> names)
+    {
+        var answerRoot = CSharpSyntaxTree.ParseText(answer).GetCompilationUnitRoot();
+        var fresh = answerRoot.DescendantNodes().OfType<TypeDeclarationSyntax>()
+            .Where(t => t.Identifier.Text == ownClass)
+            .SelectMany(t => t.Members.Where(m => m is BaseMethodDeclarationSyntax or PropertyDeclarationSyntax))
+            .ToList();
+        if (fresh.Count == 0) return null;
+        var replace = new HashSet<string>(names, StringComparer.Ordinal);
+        foreach (var m in fresh) replace.Add(RoutineName(m));
+
+        var root = CSharpSyntaxTree.ParseText(previous).GetCompilationUnitRoot();
+        var type = root.DescendantNodes().OfType<TypeDeclarationSyntax>().FirstOrDefault(t => t.Identifier.Text == ownClass);
+        if (type is null) return null;
+        var kept = new List<MemberDeclarationSyntax>();
+        var inserted = false;
+        foreach (var m in type.Members)
+        {
+            if (m is BaseMethodDeclarationSyntax or PropertyDeclarationSyntax && replace.Contains(RoutineName(m)))
+            {
+                if (!inserted) { kept.AddRange(fresh); inserted = true; }
+                continue;
+            }
+            kept.Add(m);
+        }
+        if (!inserted) kept.AddRange(fresh);
+        return root.ReplaceNode(type, type.WithMembers(SyntaxFactory.List(kept))).ToFullString();
+    }
+
     private static IEnumerable<string> MemberNames(MemberDeclarationSyntax m) => m switch
     {
         MethodDeclarationSyntax x => [x.Identifier.Text],

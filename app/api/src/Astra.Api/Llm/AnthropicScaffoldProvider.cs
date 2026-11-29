@@ -611,7 +611,23 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
             var userPrompt = rendered.User;
             if (part.Number > 1)
                 userPrompt += FaithfulConversion.EarlierPartsSection(FaithfulParts.Dedupe(FaithfulConversion.MergeParts(written), unit.ClassName), parts[0].MainFile);
-            if (!string.IsNullOrWhiteSpace(request.RepairHint))
+            // When every error of this part sits in a few routines, only those are rewritten and spliced back in, so a
+            // large part that compiled is not regenerated (and re-broken) to fix one routine.
+            var routineRepair = FaithfulConversion.SupportsParts(request.SourceSchema)
+                ? FaithfulConversion.RoutinesToRepair(request.RepairHint, request.PreviousPackageFilesJson, part, unit.ClassName)
+                : null;
+            if (routineRepair is not null)
+            {
+                yield return Stage("streaming", 2, $"Part {part.Number} of {parts.Count}: repairing only {string.Join(", ", routineRepair.Names)}");
+                userPrompt += "\n\n## Previous attempt — fix these before anything else\n\n" + request.RepairHint!.Trim() +
+                              "\n\n## Repair only these routines\n\nEvery error of this part is inside " +
+                              string.Join(", ", routineRepair.Names.Select(n => $"`{n}`")) + ". The rest of " + part.MainFile +
+                              " compiled and is kept exactly as it is. Here is their current C#:\n\n```csharp\n" + routineRepair.CurrentCode +
+                              "\n```\n\nReturn " + part.MainFile + " declaring the same partial class with ONLY these routines, corrected " +
+                              "(overloads are allowed; keep every [SourceRoutine] and [SpecClaim]), plus any NEW stub files they need. " +
+                              "Do not return any other routine. If a fix changes how a routine is called, its callers are repaired in the next round.";
+            }
+            else if (!string.IsNullOrWhiteSpace(request.RepairHint))
                 userPrompt += "\n\n## Previous attempt — fix these before anything else\n\n" + request.RepairHint.Trim() +
                               FaithfulConversion.PreviousPackageSection(request.PreviousPackageFilesJson) +
                               (parts.Count == 1
@@ -650,6 +666,25 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
                 yield break;
             }
             var partFiles = FaithfulConversion.ParseToolFiles(result.ToolJson, claimIds);
+            if (routineRepair is not null)
+            {
+                // Splice the rewritten routines into the part as it was; the answer's stub files replace or add to its own.
+                var before = FaithfulConversion.PreviousPartFiles(request.PreviousPackageFilesJson, part, unit.ClassName);
+                var answerMain = partFiles.FirstOrDefault(f => string.Equals(f.Path, part.MainFile, StringComparison.OrdinalIgnoreCase));
+                var spliced = answerMain is null ? null
+                    : FaithfulParts.SpliceRoutines(routineRepair.Previous.Content, answerMain.Content, unit.ClassName, routineRepair.Names);
+                var merged = before.Select(f =>
+                        string.Equals(f.Path, part.MainFile, StringComparison.OrdinalIgnoreCase)
+                            ? (spliced is null ? f : f with { Content = spliced, DerivedFromClaimIds = f.DerivedFromClaimIds.Union(answerMain!.DerivedFromClaimIds).ToArray() })
+                            : partFiles.FirstOrDefault(a => string.Equals(a.Path, f.Path, StringComparison.OrdinalIgnoreCase)) ?? f)
+                    .Concat(partFiles.Where(a => !before.Any(f => string.Equals(f.Path, a.Path, StringComparison.OrdinalIgnoreCase))
+                                                 && !string.Equals(a.Path, part.MainFile, StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+                yield return Stage("streaming", 2, spliced is null
+                    ? $"Part {part.Number} of {parts.Count}: the answer had no routines to splice; keeping the part as it was"
+                    : $"Part {part.Number} of {parts.Count}: spliced {string.Join(", ", routineRepair.Names)} back into {part.MainFile}");
+                partFiles = merged;
+            }
             // A repair answer with no files for one part of several means "nothing to change here": keep that part's
             // files from the package that failed rather than losing the round.
             if (partFiles.Count == 0 && parts.Count > 1 && !string.IsNullOrWhiteSpace(request.RepairHint))

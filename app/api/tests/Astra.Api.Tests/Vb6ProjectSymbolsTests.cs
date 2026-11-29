@@ -280,6 +280,66 @@ public class Vb6ProjectSymbolsTests
         Assert.Null(FaithfulParts.RemergeManifest(merged!, null, current));
     }
 
+    private const string Part2 = """
+        namespace Faithful.Vb6App;
+        public static partial class ScheduleMod
+        {
+            private static short liCount;
+
+            public static void Caller()
+            {
+                GetPrinters(ref liCount);
+            }
+
+            private static void GetPrinters(ref short n, string name = "", ref short def = default)
+            {
+                n = 1;
+            }
+
+            public static void Other() { }
+        }
+        """;
+
+    [Fact]
+    public void A_repair_whose_errors_sit_in_one_routine_rewrites_only_that_routine()
+    {
+        var previous = System.Text.Json.JsonSerializer.Serialize(new object[] { new { path = "src/ScheduleMod.Part2.cs", content = Part2 } });
+        var part = new FaithfulConversion.UnitPart(2, 4, "", "", "[]", ["Caller", "GetPrinters", "Other"], "src/ScheduleMod.Part2.cs");
+        var line = Part2.Split('\n').ToList().FindIndex(l => l.Contains("void GetPrinters")) + 1;
+        var hint = $"- `src/ScheduleMod.Part2.cs:{line}` CS1741: A ref or out parameter cannot have a default value";
+        var plan = FaithfulConversion.RoutinesToRepair(hint, previous, part, "ScheduleMod");
+        Assert.NotNull(plan);
+        Assert.Equal(["GetPrinters"], plan!.Names);
+        Assert.Contains("void GetPrinters", plan.CurrentCode);
+        Assert.DoesNotContain("Caller", plan.CurrentCode);
+
+        // An error in a stub, or outside any routine, regenerates the part instead.
+        Assert.Null(FaithfulConversion.RoutinesToRepair("- `src/ScheduleMod.Part2.cs:3` CS0102: dup", previous, part, "ScheduleMod"));
+        Assert.Null(FaithfulConversion.RoutinesToRepair(null, previous, part, "ScheduleMod"));
+    }
+
+    [Fact]
+    public void Rewritten_routines_are_spliced_in_place_and_everything_else_is_kept()
+    {
+        const string answer = """
+            namespace Faithful.Vb6App;
+            public static partial class ScheduleMod
+            {
+                private static void GetPrinters(ref short n, string name, ref short def) { n = 1; }
+                private static void GetPrinters(ref short n) { string name = ""; short def = 0; GetPrinters(ref n, name, ref def); }
+            }
+            """;
+        var spliced = FaithfulParts.SpliceRoutines(Part2, answer, "ScheduleMod", ["GetPrinters"]);
+        Assert.NotNull(spliced);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(spliced!, "void GetPrinters").Count);
+        Assert.DoesNotContain("= default", spliced);
+        Assert.Contains("public static void Caller()", spliced);
+        Assert.Contains("private static short liCount;", spliced);
+        Assert.True(spliced.IndexOf("void Caller", StringComparison.Ordinal) < spliced.IndexOf("void GetPrinters", StringComparison.Ordinal));
+        Assert.True(spliced.IndexOf("void GetPrinters", StringComparison.Ordinal) < spliced.IndexOf("void Other", StringComparison.Ordinal));
+        Assert.Null(FaithfulParts.SpliceRoutines(Part2, "namespace X; class Y {}", "ScheduleMod", ["GetPrinters"]));
+    }
+
     /// <summary>Re-merge a downloaded package with the current rules: set FAITHFUL_PACKAGE_DIR (and FAITHFUL_CLASS);
     /// every src/*.cs file is rewritten in place, so the folder can then be built.</summary>
     [Fact]

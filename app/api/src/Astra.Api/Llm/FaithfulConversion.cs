@@ -606,6 +606,51 @@ public static class FaithfulConversion
         return mine.Any(f => Named(repairHint, f.Path)) ? null : mine;
     }
 
+    /// <summary>The routines of one part a repair can be limited to, with their current C# and the part's file before.</summary>
+    public sealed record RoutineRepair(IReadOnlyList<string> Names, string CurrentCode, PackageFile Previous);
+
+    /// <summary>
+    /// In a repair of a unit converted in parts: when every error the hint places in this part's files falls inside a
+    /// few routines of its main file (at most <paramref name="maxRoutines"/>), those routines — so the model rewrites
+    /// them alone and the rest of a large part, which compiled, is kept byte for byte. Null when the errors are
+    /// elsewhere too (a stub, a declaration, a test) or spread over more routines: then the part is regenerated. Pure.
+    /// </summary>
+    public static RoutineRepair? RoutinesToRepair(string? repairHint, string? filesJson, UnitPart part, string className, int maxRoutines = 6)
+    {
+        if (string.IsNullOrWhiteSpace(repairHint) || part.Count <= 1 || part.Number == 1) return null;
+        var mine = PreviousPartFiles(filesJson, part, className);
+        var main = mine.FirstOrDefault(f => string.Equals(f.Path, part.MainFile, StringComparison.OrdinalIgnoreCase));
+        if (main is null) return null;
+        var locations = System.Text.RegularExpressions.Regex.Matches(repairHint, @"`(?<f>[^`\s:]+):(?<l>\d+)`")
+            .Select(m => (File: m.Groups["f"].Value.Replace('\\', '/'), Line: int.Parse(m.Groups["l"].Value)))
+            .ToList();
+        var ownFiles = mine.Select(f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var here = locations.Where(l => ownFiles.Contains(l.File)).ToList();
+        if (here.Count == 0 || here.Any(l => !string.Equals(l.File, main.Path, StringComparison.OrdinalIgnoreCase))) return null;
+
+        var root = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(main.Content).GetRoot();
+        var text = root.SyntaxTree.GetText();
+        var members = root.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.BaseMethodDeclarationSyntax>().Cast<Microsoft.CodeAnalysis.SyntaxNode>()
+            .Concat(root.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax>())
+            .ToList();
+        var hit = new List<Microsoft.CodeAnalysis.SyntaxNode>();
+        foreach (var (_, line) in here)
+        {
+            var m = members.FirstOrDefault(x =>
+            {
+                var span = text.Lines.GetLinePositionSpan(x.FullSpan);
+                return line - 1 >= span.Start.Line && line - 1 <= span.End.Line;
+            });
+            if (m is null) return null;                 // an error outside any routine: regenerate the part
+            if (!hit.Contains(m)) hit.Add(m);
+        }
+        var names = hit.Select(FaithfulParts.RoutineName).Where(n => n.Length > 0).Distinct(StringComparer.Ordinal).ToList();
+        if (names.Count == 0 || names.Count > maxRoutines) return null;
+        // Every overload of a named routine is rewritten with it (a fix may add or merge overloads).
+        var code = string.Join("\n\n", members.Where(x => names.Contains(FaithfulParts.RoutineName(x))).Select(x => x.ToFullString().Trim()));
+        return new RoutineRepair(names, code, main);
+    }
+
     public static string PreviousPackageSection(string? filesJson)
     {
         if (string.IsNullOrWhiteSpace(filesJson)) return "";
