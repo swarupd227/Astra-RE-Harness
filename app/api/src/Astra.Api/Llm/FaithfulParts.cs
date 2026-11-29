@@ -20,7 +20,7 @@ public static class FaithfulParts
     /// <param name="ownClass">The unit's own class: a stub file never declares it (another part writes the real members).</param>
     public static List<FaithfulConversion.PackageFile> Dedupe(IReadOnlyList<FaithfulConversion.PackageFile> files, string? ownClass = null)
     {
-        files = files.Select(f => RewriteVb6Calls(DropForbiddenStubTypes(f, ownClass))).ToList();
+        files = HoistSelfNamedConstants(files.Select(f => RewriteVb6Calls(DropForbiddenStubTypes(f, ownClass))).ToList());
         var seenMembers = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);   // type → member keys
         var typesWithAttributes = new HashSet<string>(StringComparer.Ordinal);
         var enums = new HashSet<string>(StringComparer.Ordinal);   // enums already declared (an enum cannot be partial)
@@ -252,6 +252,53 @@ public static class FaithfulParts
             changed = true;
         }
         return changed ? root.ToJsonString() : null;
+    }
+
+    /// <summary>
+    /// A VB6 Enum from a referenced library whose member has the enum's own name (VSPrinter's
+    /// <c>pdPageSetup = 1</c> in <c>Enum pdPageSetup</c>) is often stubbed as a static class of constants, which C#
+    /// rejects (CS0542). Such a class in a stub file becomes constants of <c>Globals</c> — where VB6's unqualified use
+    /// of them belongs anyway — and every <c>T.Member</c> in the VB6 files becomes <c>Globals.Member</c>. Pure.
+    /// </summary>
+    private static List<FaithfulConversion.PackageFile> HoistSelfNamedConstants(List<FaithfulConversion.PackageFile> files)
+    {
+        var hoisted = new HashSet<string>(StringComparer.Ordinal);
+        var result = files.Select(f =>
+        {
+            if (!f.Path.StartsWith("src/Stubs/", StringComparison.OrdinalIgnoreCase) || !f.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) return f;
+            var tree = CSharpSyntaxTree.ParseText(f.Content);
+            if (tree.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error)) return f;
+            var root = tree.GetCompilationUnitRoot();
+            var targets = root.DescendantNodes().OfType<ClassDeclarationSyntax>()
+                .Where(c => c.Parent is BaseNamespaceDeclarationSyntax or CompilationUnitSyntax)
+                .Where(c => c.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().FirstOrDefault()?.Name.ToString() == FaithfulConversion.Vb6Namespace)
+                .Where(c => c.Members.All(m => m is FieldDeclarationSyntax)
+                            && c.Members.OfType<FieldDeclarationSyntax>().Any(fd => fd.Declaration.Variables.Any(v => v.Identifier.Text == c.Identifier.Text)))
+                .ToList();
+            if (targets.Count == 0) return f;
+            var replaced = root.ReplaceNodes(targets, (o, _) =>
+            {
+                hoisted.Add(o.Identifier.Text);
+                return SyntaxFactory.ClassDeclaration("Globals")
+                    .WithModifiers(SyntaxFactory.TokenList(
+                        SyntaxFactory.Token(SyntaxKind.PublicKeyword).WithTrailingTrivia(SyntaxFactory.Space),
+                        SyntaxFactory.Token(SyntaxKind.StaticKeyword).WithTrailingTrivia(SyntaxFactory.Space),
+                        SyntaxFactory.Token(SyntaxKind.PartialKeyword).WithTrailingTrivia(SyntaxFactory.Space)))
+                    .WithMembers(o.Members)
+                    .WithLeadingTrivia(o.GetLeadingTrivia())
+                    .WithTrailingTrivia(o.GetTrailingTrivia())
+                    .NormalizeWhitespace();
+            });
+            return f with { Content = replaced.ToFullString() };
+        }).ToList();
+        if (hoisted.Count == 0) return result;
+        var qualified = new System.Text.RegularExpressions.Regex(
+            @"(?<![\w.])(?:" + string.Join("|", hoisted.Select(System.Text.RegularExpressions.Regex.Escape)) + @")\.(?=\w)");
+        return result.Select(f =>
+            f.Path.StartsWith("src/", StringComparison.OrdinalIgnoreCase) && !FaithfulConversion.IsReserved(f.Path)
+            && f.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && f.Content.Contains("using Faithful.Vb6;", StringComparison.Ordinal)
+                ? f with { Content = qualified.Replace(f.Content, "Globals.") }
+                : f).ToList();
     }
 
     private static readonly System.Text.RegularExpressions.Regex FileGetCall =

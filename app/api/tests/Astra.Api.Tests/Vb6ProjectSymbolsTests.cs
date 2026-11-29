@@ -360,6 +360,27 @@ public class Vb6ProjectSymbolsTests
         Assert.Contains("NewHelper", spliced);                      // a member the file did not have is taken
     }
 
+    [Fact]
+    public void A_library_enum_stubbed_as_a_class_with_its_own_name_becomes_global_constants()
+    {
+        var stub = new FaithfulConversion.PackageFile("src/Stubs/Units/frmSCMainMenu.Part2.cs", "csharp", """
+            namespace Faithful.Vb6App;
+            public static class pdPageSetup
+            {
+                public const int pdPageSetup = 1;
+                public const int pdPrinterSetup = 2;
+            }
+            """, []);
+        var code = new FaithfulConversion.PackageFile("src/ScheduleMod.Part2.cs", "csharp",
+            "using Faithful.Vb6;\nnamespace Faithful.Vb6App;\npublic static partial class ScheduleMod { static void P() { V.PrintDialog(pdPageSetup.pdPageSetup); V.PrintDialog(pdPageSetup.pdPrinterSetup); } }\n", []);
+        var r = FaithfulParts.Dedupe([stub, code]);
+        Assert.DoesNotContain("class pdPageSetup", r[0].Content);
+        Assert.Contains("static partial class Globals", r[0].Content);
+        Assert.Contains("const int pdPageSetup = 1", r[0].Content);
+        Assert.Contains("V.PrintDialog(Globals.pdPageSetup)", r[1].Content);
+        Assert.Contains("V.PrintDialog(Globals.pdPrinterSetup)", r[1].Content);
+    }
+
     /// <summary>Re-merge a downloaded package with the current rules: set FAITHFUL_PACKAGE_DIR (and FAITHFUL_CLASS);
     /// every src/*.cs file is rewritten in place, so the folder can then be built.</summary>
     [Fact]
