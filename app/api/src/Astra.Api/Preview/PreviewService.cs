@@ -95,7 +95,14 @@ public sealed class PreviewService
         return await ToInfoAsync(JsonNode.Parse(body)!, ct);
     }
 
-    public async Task<PreviewInfo> StartAsync(Guid scaffoldId, CancellationToken ct)
+    public Task<PreviewInfo> StartAsync(Guid scaffoldId, CancellationToken ct) =>
+        StartPackageAsync(scaffoldId, $"{_o.PublicApiBase.TrimEnd('/')}/api/v1/scaffolds/{scaffoldId}/package.zip", "scaffoldId", ct);
+
+    /// <summary>A preview of an assembled application (its package carries app.main, so the same runner serves it).</summary>
+    public Task<PreviewInfo> StartAssemblyAsync(Guid assemblyId, CancellationToken ct) =>
+        StartPackageAsync(assemblyId, $"{_o.PublicApiBase.TrimEnd('/')}/api/v1/assemblies/{assemblyId}/package.zip", "assemblyId", ct);
+
+    private async Task<PreviewInfo> StartPackageAsync(Guid scaffoldId, string packageUrl, string tagName, CancellationToken ct)
     {
         var existing = await GetAsync(scaffoldId, ct);
         if (existing is not null && existing.State != "FAILED") return existing;
@@ -109,7 +116,7 @@ public sealed class PreviewService
         var body = new JsonObject
         {
             ["location"] = _o.Location,
-            ["tags"] = new JsonObject { [Tag] = "1", ["scaffoldId"] = scaffoldId.ToString(), ["expiresAt"] = expires.ToString("o") },
+            ["tags"] = new JsonObject { [Tag] = "1", [tagName] = scaffoldId.ToString(), ["expiresAt"] = expires.ToString("o") },
             ["identity"] = new JsonObject
             {
                 ["type"] = "UserAssigned",
@@ -132,7 +139,7 @@ public sealed class PreviewService
                         ["env"] = new JsonArray(new JsonObject
                         {
                             ["name"] = "PACKAGE_URL",
-                            ["value"] = $"{_o.PublicApiBase.TrimEnd('/')}/api/v1/scaffolds/{scaffoldId}/package.zip",
+                            ["value"] = packageUrl,
                         }),
                         ["resources"] = new JsonObject { ["cpu"] = 1.0, ["memory"] = "2Gi" },
                     }),
@@ -142,7 +149,7 @@ public sealed class PreviewService
         };
         var (status, text) = await SendAsync(HttpMethod.Put, AppUrl(name), body, ct);
         if (status >= 300) throw new InvalidOperationException($"Azure refused to start the preview: {status} {Trim(text)}");
-        _log.LogInformation("Preview {Name} started for scaffold {Scaffold}, expires {Expires}", name, scaffoldId, expires);
+        _log.LogInformation("Preview {Name} started for {Kind} {Id}, expires {Expires}", name, tagName, scaffoldId, expires);
         return new PreviewInfo(name, "STARTING", null, expires, "Creating the container");
     }
 

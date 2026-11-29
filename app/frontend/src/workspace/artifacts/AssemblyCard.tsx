@@ -42,6 +42,127 @@ function useAssembly(id: string | null, seed: Props): Props {
   return live;
 }
 
+type Preview = { name: string; state: string; url: string | null; expiresAt: string | null; detail: string | null };
+
+/** Workbook equivalence and the live preview of an assembled React + Python application. */
+function AppChecks({ id, equivalence }: { id: string; equivalence: Props }) {
+  const [eq, setEq] = useState<Props>(equivalence);
+  const [waitingFor, setWaitingFor] = useState<string | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const seedRun = str(equivalence.runId);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (seedRun) setEq(equivalence); }, [seedRun]);
+
+  // The comparison runs in the background: follow the assembly until its report carries this run's verdict.
+  useEffect(() => {
+    if (!waitingFor) return;
+    let closed = false;
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await apiFetch<Props>(`/api/v1/assemblies/${id}`);
+        const next = obj(obj(res.report).equivalence);
+        if (!closed && str(next.runId) === waitingFor) { setEq(next); setWaitingFor(null); }
+      } catch { /* keep waiting */ }
+    }, 4000);
+    return () => { closed = true; window.clearInterval(timer); };
+  }, [id, waitingFor]);
+
+  // A preview takes a minute or two to build; follow it until it is ready or failed.
+  useEffect(() => {
+    let closed = false;
+    let timer: number | undefined;
+    const tick = async () => {
+      try {
+        const p = await apiFetch<Preview>(`/api/v1/assemblies/${id}/preview`);
+        if (closed) return;
+        setPreview(p);
+        if (p.state === 'READY' || p.state === 'FAILED') return;
+      } catch {
+        if (closed) return;
+        setPreview(null);
+        return;
+      }
+      timer = window.setTimeout(tick, 5000);
+    };
+    void tick();
+    return () => { closed = true; window.clearTimeout(timer); };
+  }, [id, busy]);
+
+  const run = async (live: boolean) => {
+    setError(null);
+    setBusy(live ? 'live' : 'offline');
+    try {
+      const r = await apiFetch<{ runId: string }>(`/api/v1/assemblies/${id}/validate/equivalence${live ? '?live=true' : ''}`, { method: 'POST' });
+      setWaitingFor(r.runId);
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(null); }
+  };
+  const startPreview = async () => {
+    setError(null);
+    setBusy('preview');
+    try { setPreview(await apiFetch<Preview>(`/api/v1/assemblies/${id}/preview`, { method: 'POST' })); }
+    catch (e) { setError((e as Error).message); }
+    finally { setBusy(null); }
+  };
+  const stopPreview = async () => {
+    setBusy('stop');
+    try { await apiFetch(`/api/v1/assemblies/${id}/preview`, { method: 'DELETE' }); setPreview(null); }
+    catch (e) { setError((e as Error).message); }
+    finally { setBusy(null); }
+  };
+
+  const eqUnits = arr(eq.units).map(obj);
+  const button = 'inline-flex items-center gap-1.5 rounded-md border border-line-subtle px-2 py-1 text-micro text-ink-primary hover:border-line-strong disabled:opacity-50';
+  return (
+    <div className="space-y-2 rounded-md border border-line-subtle px-2.5 py-2" data-testid="assembly-app-checks">
+      <div className="flex flex-wrap items-center gap-2 text-caption">
+        <span className="label">Against the workbook</span>
+        {waitingFor ? <StatePill state="RUNNING" size="xs" label="Comparing…" />
+          : str(eq.status) ? <StatePill state={PILL_STATE[str(eq.status)] ?? str(eq.status)} size="xs" label={str(eq.status) === 'PASSED' ? 'Agrees' : str(eq.status) === 'SKIPPED' ? 'Nothing to compare' : undefined} />
+          : <span className="text-micro text-ink-tertiary">not checked yet</span>}
+        <span className="ml-auto flex gap-1.5">
+          <button type="button" className={button} disabled={!!waitingFor || !!busy} onClick={() => void run(false)} data-testid="assembly-equivalence">Check</button>
+          <button type="button" className={button} disabled={!!waitingFor || !!busy} onClick={() => void run(true)} data-testid="assembly-equivalence-live"
+            title="The outside services the routines call are really called">Check live</button>
+        </span>
+      </div>
+      {str(eq.summary) && !waitingFor && (
+        <p className="text-micro leading-[1.5] text-ink-secondary" data-testid="assembly-equivalence-summary">
+          {str(eq.summary)}{eq.live ? ' (live)' : ''}
+        </p>
+      )}
+      {eqUnits.filter((u) => str(u.status) !== 'SKIPPED').length > 0 && !waitingFor && (
+        <ul className="space-y-0.5" data-testid="assembly-equivalence-units">
+          {eqUnits.filter((u) => str(u.status) !== 'SKIPPED').map((u) => (
+            <li key={str(u.unitId)} className="text-micro text-ink-secondary">
+              <span className={`font-mono ${str(u.status) === 'PASSED' ? 'text-status-passed' : 'text-status-failed'}`}>{str(u.status)}</span>{' '}
+              <span className="font-mono text-ink-primary">{str(u.unitName)}</span> — {str(u.summary)}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex flex-wrap items-center gap-2 text-caption">
+        <span className="label">Live preview</span>
+        {preview ? (
+          <>
+            <StatePill state={preview.state === 'READY' ? 'SUCCEEDED' : preview.state === 'FAILED' ? 'FAILED' : 'RUNNING'} size="xs" label={preview.state === 'READY' ? 'Running' : preview.state === 'FAILED' ? 'Failed' : 'Starting'} />
+            {preview.url && preview.state === 'READY' && (
+              <a href={preview.url} target="_blank" rel="noreferrer" className="font-mono text-micro text-ink-primary underline" data-testid="assembly-preview-link">Open the application</a>
+            )}
+            <button type="button" className={button + ' ml-auto'} disabled={!!busy} onClick={() => void stopPreview()} data-testid="assembly-preview-stop">Stop</button>
+          </>
+        ) : (
+          <button type="button" className={button + ' ml-auto'} disabled={!!busy} onClick={() => void startPreview()} data-testid="assembly-preview-start">Start a preview</button>
+        )}
+      </div>
+      {error && <p className="text-micro text-status-failed" data-testid="assembly-app-checks-error">{error}</p>}
+    </div>
+  );
+}
+
 function gateWord(status: string): string {
   if (status === 'PASSED') return 'passes';
   if (status === 'FAILED') return 'fails';
@@ -158,6 +279,10 @@ export function AssemblyCard({ artifact, size, onIntent }: ArtifactRenderProps) 
             </div>
           )}
         </div>
+      )}
+
+      {str(p.targetStack) === 'react-python' && state !== 'RUNNING' && str(p.downloadUrl) && (
+        <AppChecks id={str(p.id)} equivalence={obj(wrapper.equivalence)} />
       )}
 
       {pane && notes.length > 0 && (

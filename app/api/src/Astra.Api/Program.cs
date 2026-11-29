@@ -360,6 +360,7 @@ builder.Services.AddSingleton<Astra.Api.Validation.Quality.QualityReviewer>();
 builder.Services.AddSingleton<Astra.Api.Validation.PhpEquivalence.EquivalenceSeedWriter>();
 builder.Services.AddSingleton<Astra.Api.Copilot.AutoFixService>();
 builder.Services.AddSingleton<Astra.Api.Assembly.AssemblyService>();
+builder.Services.AddSingleton<Astra.Api.Assembly.AssemblyEquivalenceService>();
 builder.Services.AddScoped<Astra.Api.Validation.GoldenDatasetScorer>();
 builder.Services.AddHttpClient("gfortran");
 builder.Services.AddScoped<Astra.Api.Validation.GfortranClient>();

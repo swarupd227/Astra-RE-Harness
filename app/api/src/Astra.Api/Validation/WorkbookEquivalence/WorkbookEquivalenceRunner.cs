@@ -46,14 +46,27 @@ public sealed class WorkbookEquivalenceRunner
 
     public async Task<Outcome> RunAsync(Scaffold scaffold, bool live, CancellationToken ct)
     {
+        var manifest = JsonDocument.Parse(await _blob.GetTextAsync(scaffold.PackageBlobUri, ct));
+        var files = manifest.RootElement.GetProperty("files").EnumerateArray()
+            .ToDictionary(f => f.GetProperty("path").GetString()!, f => f.GetProperty("content").GetString() ?? "");
+        return await RunAgainstAsync(scaffold.Spec!, files, "app.contract", "backend/app/contract.py", live, ct);
+    }
+
+    /// <summary>
+    /// The workbook against any React + Python files that offer the spec's contract at <paramref name="module"/> (a
+    /// single package's <c>app.contract</c>, or an assembled application's <c>units.&lt;unit&gt;.app.contract</c>).
+    /// </summary>
+    public async Task<Outcome> RunAgainstAsync(Spec spec, IReadOnlyDictionary<string, string> packageFiles, string module, string contractPath,
+        bool live, CancellationToken ct)
+    {
         var t = new StringBuilder();
-        var sub = scaffold.Spec!.Subroutine!;
+        var sub = spec.Subroutine!;
         var routine = sub.Name;
         t.AppendLine($"workbook equivalence · {routine} · {(live ? "live (outside calls go through)" : "offline (outside calls answered by the gate)")}");
         Outcome Skip(string code, string why) =>
             new("SKIPPED", code, why, new { mode = "workbook", routine, live, skipped = why }, t.AppendLine(why).ToString());
 
-        var contract = WorkbookContract.FromSpec(scaffold.Spec.SpecJson.RootElement);
+        var contract = WorkbookContract.FromSpec(spec.SpecJson.RootElement);
         if (contract.IsEmpty)
             return Skip("equivalence.no_cell_contract",
                 $"The signed spec of `{routine}` has no workbook cell contract, so there is nothing to compare cell by cell. " +
@@ -90,19 +103,18 @@ public sealed class WorkbookEquivalenceRunner
         try
         {
             // ── package side ──
-            var manifest = JsonDocument.Parse(await _blob.GetTextAsync(scaffold.PackageBlobUri, ct));
             var root = Path.GetFullPath(tempDir) + Path.DirectorySeparatorChar;
-            foreach (var f in manifest.RootElement.GetProperty("files").EnumerateArray())
+            foreach (var (path, content) in packageFiles)
             {
-                var abs = Path.GetFullPath(Path.Combine(tempDir, f.GetProperty("path").GetString()!));
+                var abs = Path.GetFullPath(Path.Combine(tempDir, path));
                 if (!abs.StartsWith(root, StringComparison.Ordinal)) throw new InvalidOperationException("Manifest path points outside the package.");
                 Directory.CreateDirectory(Path.GetDirectoryName(abs)!);
-                await File.WriteAllTextAsync(abs, f.GetProperty("content").GetString() ?? "", ct);
+                await File.WriteAllTextAsync(abs, content, ct);
             }
             var backend = Path.Combine(tempDir, "backend");
-            if (!File.Exists(Path.Combine(backend, "app", "contract.py")))
+            if (!File.Exists(Path.Combine(tempDir, contractPath)))
                 return Skip("equivalence.no_contract_entry",
-                    "The package has no backend/app/contract.py, the entry point the gate calls with the contract's fields. " +
+                    $"The package has no {contractPath}, the entry point the gate calls with the contract's fields. " +
                     "Regenerate the package (the React + Python prompt adds it when the signed spec has a cell contract).");
             var (prepExit, prepLog) = await PythonRunner.PrepareAsync(backend, ct);
             if (prepExit != 0)
@@ -110,6 +122,7 @@ public sealed class WorkbookEquivalenceRunner
                     new { mode = "workbook", routine, live }, t.AppendLine(prepLog).ToString());
             var job = new JsonObject
             {
+                ["module"] = module,
                 ["live"] = live,
                 ["canned"] = Canned(contract.Requests.FirstOrDefault()),
                 ["vectors"] = new JsonArray(vectors.Select(v => (JsonNode)new JsonObject { ["id"] = v.Id, ["inputs"] = v.Inputs.DeepClone() }).ToArray()),

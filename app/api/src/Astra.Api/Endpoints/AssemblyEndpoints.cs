@@ -86,6 +86,68 @@ public static class AssemblyEndpoints
             return Results.File(ms, "application/zip", $"{ModuleAssemblers.Slug(a.Name)}-service.zip");
         });
 
+        // EQUIVALENCE for the assembled application: each unit with a signed workbook cell contract, through the assembled code.
+        // A background run (202 with its id); the verdict lands on the assembly's report under "equivalence".
+        app.MapPost("/api/v1/assemblies/{id:guid}/validate/equivalence", async (
+            Guid id, bool? live, AppDbContext db, AssemblyEquivalenceService equivalence, Narrator narrator,
+            Astra.Api.Conversations.ConversationService conversations, DevPersonaContext actor, IAuditLogger audit, HttpContext http, CancellationToken ct) =>
+        {
+            if (actor.Persona != Persona.Engineer)
+                return Results.Json(new { error = new { code = "auth.engineer_required", message = "Only engineers trigger validation." } }, statusCode: 403);
+            var a = await db.ModuleAssemblies.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
+            if (a is null) return Results.NotFound(new { error = new { code = "assembly.not_found" } });
+            if (!string.Equals(a.TargetStack, Astra.Api.Validation.CompileValidator.ReactPythonStack, StringComparison.OrdinalIgnoreCase))
+                return Results.BadRequest(new { error = new { code = "equivalence.stack_unsupported", message = "Workbook equivalence for an assembled application covers React + Python so far." } });
+            if (a.PackageBlobUri is not { Length: > 0 })
+                return Results.BadRequest(new { error = new { code = "assembly.no_package", message = "This assembly has no stored application yet." } });
+            var runId = equivalence.Start(id, live == true);
+            try
+            {
+                var thread = await conversations.EnsureProgrammeAsync(a.CorpusId, ct);
+                narrator.Track(runId, thread.Id, AssemblyService.Agent, "equivalence", a.Name, a.CorpusId, actor.Persona.ToString().ToLowerInvariant(), actor.DisplayName);
+            }
+            catch (Exception) { /* narration is best-effort */ }
+            await audit.LogAsync("assembly.equivalence.started", "assembly", id, actor, new { runId, live = live == true }, http, ct);
+            return Results.Accepted($"/api/v1/assemblies/{id}", new { runId, assemblyId = id, statusUrl = $"/api/v1/assemblies/{id}" });
+        });
+
+        // A live preview of the assembled application (the preview runner serves its app.main and built React app).
+        app.MapPost("/api/v1/assemblies/{id:guid}/preview", async (Guid id, AppDbContext db, Astra.Api.Preview.PreviewService previews, DevPersonaContext persona, CancellationToken ct) =>
+        {
+            if (persona.Persona is Persona.Observer)
+                return Results.Json(new { error = new { code = "auth.writer_required", message = "Starting a preview needs an Engineer, SME or Admin." } }, statusCode: 403);
+            if (!previews.Enabled)
+                return Results.Json(new { error = new { code = "preview.disabled", message = "Previews are not switched on for this environment." } }, statusCode: 409);
+            var a = await db.ModuleAssemblies.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
+            if (a is null) return Results.NotFound(new { error = new { code = "assembly.not_found" } });
+            if (!string.Equals(a.TargetStack, Astra.Api.Validation.CompileValidator.ReactPythonStack, StringComparison.OrdinalIgnoreCase))
+                return Results.BadRequest(new { error = new { code = "preview.unsupported_target", message = $"Only React + Python applications can be previewed; this one is {a.TargetStack}." } });
+            if (a.PackageBlobUri is not { Length: > 0 })
+                return Results.BadRequest(new { error = new { code = "assembly.no_package", message = "This assembly has no stored application yet." } });
+            try { return Results.Accepted($"/api/v1/assemblies/{id}/preview", await previews.StartAssemblyAsync(id, ct)); }
+            catch (InvalidOperationException ex) { return Results.Json(new { error = new { code = "preview.start_failed", message = ex.Message } }, statusCode: 409); }
+        });
+
+        app.MapGet("/api/v1/assemblies/{id:guid}/preview", async (Guid id, Astra.Api.Preview.PreviewService previews, CancellationToken ct) =>
+        {
+            if (!previews.Enabled) return Results.Json(new { error = new { code = "preview.disabled", message = "Previews are not switched on for this environment." } }, statusCode: 409);
+            try
+            {
+                var info = await previews.GetAsync(id, ct);
+                return info is null ? Results.NotFound(new { error = new { code = "preview.none", message = "No preview is running for this assembly." } }) : Results.Ok(info);
+            }
+            catch (InvalidOperationException ex) { return Results.Json(new { error = new { code = "preview.status_failed", message = ex.Message } }, statusCode: 502); }
+        });
+
+        app.MapDelete("/api/v1/assemblies/{id:guid}/preview", async (Guid id, Astra.Api.Preview.PreviewService previews, DevPersonaContext persona, CancellationToken ct) =>
+        {
+            if (persona.Persona is Persona.Observer)
+                return Results.Json(new { error = new { code = "auth.writer_required", message = "Stopping a preview needs an Engineer, SME or Admin." } }, statusCode: 403);
+            if (!previews.Enabled) return Results.Json(new { error = new { code = "preview.disabled", message = "Previews are not switched on for this environment." } }, statusCode: 409);
+            try { return Results.Ok(new { stopped = await previews.StopAsync(id, ct) }); }
+            catch (InvalidOperationException ex) { return Results.Json(new { error = new { code = "preview.stop_failed", message = ex.Message } }, statusCode: 502); }
+        });
+
         return app;
     }
 }

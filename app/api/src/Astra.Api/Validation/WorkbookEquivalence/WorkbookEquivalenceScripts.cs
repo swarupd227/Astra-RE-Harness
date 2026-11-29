@@ -159,10 +159,11 @@ internal static class WorkbookEquivalenceScripts
 
         out = {"results": []}
         try:
-            contract = importlib.import_module("app.contract")
+            module = job.get("module") or "app.contract"
+            contract = importlib.import_module(module)
             run = getattr(contract, "run")
         except Exception as e:
-            out["fatal"] = "app.contract.run could not be loaded: %s: %s" % (type(e).__name__, e)
+            out["fatal"] = "%s.run could not be loaded: %s: %s" % (job.get("module") or "app.contract", type(e).__name__, e)
             out["trace"] = traceback.format_exc()[-1500:]
             json.dump(out, open(sys.argv[2], "w", encoding="utf-8"))
             sys.exit(0)

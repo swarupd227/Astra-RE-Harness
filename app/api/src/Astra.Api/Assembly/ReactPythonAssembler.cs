@@ -73,6 +73,10 @@ public sealed class ReactPythonAssembler : IModuleAssembler
             assembled.Add(new AssembledUnit(u.UnitId, u.UnitName, u.SourcePath, u.ScaffoldId, $"units.{n}", count));
         }
         files["backend/units/__init__.py"] = "";
+        // The server to run it with, and app.main for whatever serves a single package that way (the preview runner).
+        requirements.Add(("(assembly)", "uvicorn==0.32.1\n"));
+        files["backend/app/__init__.py"] = "";
+        files["backend/app/main.py"] = "\"\"\"The assembled application under the name a single package uses (app.main:app), for runners that expect it.\"\"\"\nfrom main import app  # noqa: F401\n";
         files["backend/requirements.txt"] = MergeRequirements(requirements, conflicts);
         files["backend/pytest.ini"] = "[pytest]\ntestpaths = units\npythonpath = .\naddopts = -q\n";
         files["backend/main.py"] = MainPy(options.ModuleName, mounted);
