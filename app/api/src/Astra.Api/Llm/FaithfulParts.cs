@@ -288,17 +288,20 @@ public static class FaithfulParts
     public static string? SpliceRoutines(string previous, string answer, string ownClass, IReadOnlyCollection<string> names)
     {
         var answerRoot = CSharpSyntaxTree.ParseText(answer).GetCompilationUnitRoot();
-        var fresh = answerRoot.DescendantNodes().OfType<TypeDeclarationSyntax>()
-            .Where(t => t.Identifier.Text == ownClass)
-            .SelectMany(t => t.Members.Where(m => m is BaseMethodDeclarationSyntax or PropertyDeclarationSyntax))
-            .ToList();
-        if (fresh.Count == 0) return null;
-        var replace = new HashSet<string>(names, StringComparer.Ordinal);
-        foreach (var m in fresh) replace.Add(RoutineName(m));
-
         var root = CSharpSyntaxTree.ParseText(previous).GetCompilationUnitRoot();
         var type = root.DescendantNodes().OfType<TypeDeclarationSyntax>().FirstOrDefault(t => t.Identifier.Text == ownClass);
         if (type is null) return null;
+        var existing = type.Members.Select(RoutineName).Where(n => n.Length > 0).ToHashSet(StringComparer.Ordinal);
+
+        // Only the routines asked for, and members the file does not have yet (a helper the fix needs), are taken from
+        // the answer: an answer that rewrote the whole part does not get to replace routines that compiled.
+        var replace = new HashSet<string>(names, StringComparer.Ordinal);
+        var fresh = answerRoot.DescendantNodes().OfType<TypeDeclarationSyntax>()
+            .Where(t => t.Identifier.Text == ownClass)
+            .SelectMany(t => t.Members.Where(m => m is BaseMethodDeclarationSyntax or PropertyDeclarationSyntax))
+            .Where(m => replace.Contains(RoutineName(m)) || !existing.Contains(RoutineName(m)))
+            .ToList();
+        if (fresh.Count == 0 || !fresh.Any(m => replace.Contains(RoutineName(m)))) return null;
         var kept = new List<MemberDeclarationSyntax>();
         var inserted = false;
         foreach (var m in type.Members)

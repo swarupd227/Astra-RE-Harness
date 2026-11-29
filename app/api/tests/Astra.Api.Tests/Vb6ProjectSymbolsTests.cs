@@ -340,6 +340,26 @@ public class Vb6ProjectSymbolsTests
         Assert.Null(FaithfulParts.SpliceRoutines(Part2, "namespace X; class Y {}", "ScheduleMod", ["GetPrinters"]));
     }
 
+    [Fact]
+    public void An_answer_that_rewrote_the_whole_part_only_contributes_the_routines_asked_for()
+    {
+        const string whole = """
+            namespace Faithful.Vb6App;
+            public static partial class ScheduleMod
+            {
+                public static void Caller() { BROKEN(); }
+                private static void GetPrinters(ref short n) { n = 2; }
+                private static void NewHelper() { }
+                public static void Other() { ALSO_BROKEN(); }
+            }
+            """;
+        var spliced = FaithfulParts.SpliceRoutines(Part2, whole, "ScheduleMod", ["GetPrinters"])!;
+        Assert.Contains("GetPrinters(ref liCount);", spliced);      // the old Caller is kept
+        Assert.DoesNotContain("BROKEN", spliced);
+        Assert.Contains("n = 2;", spliced);                         // the routine asked for is taken
+        Assert.Contains("NewHelper", spliced);                      // a member the file did not have is taken
+    }
+
     /// <summary>Re-merge a downloaded package with the current rules: set FAITHFUL_PACKAGE_DIR (and FAITHFUL_CLASS);
     /// every src/*.cs file is rewritten in place, so the folder can then be built.</summary>
     [Fact]

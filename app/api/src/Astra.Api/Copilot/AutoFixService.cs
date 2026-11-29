@@ -248,6 +248,15 @@ public sealed class AutoFixService
                 var d = evt.Data is JsonElement je ? je : JsonSerializer.SerializeToElement(evt.Data, new JsonSerializerOptions(JsonSerializerDefaults.Web));
                 if (d.TryGetProperty("scaffoldId", out var sid) && Guid.TryParse(sid.GetString(), out var g)) scaffoldId = g;
             }
+            else if (evt.Type == "stage")
+            {
+                // What the generation did with each part of a large unit (kept, repaired routine by routine, spliced) is
+                // said in the fix loop's own thread, so a round that went wrong can be read without the scaffold stream.
+                var s = evt.Data is JsonElement js ? js : JsonSerializer.SerializeToElement(evt.Data, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                if (s.TryGetProperty("label", out var sm) && sm.ValueKind == JsonValueKind.String && sm.GetString() is { } text
+                    && text.StartsWith("Part ", StringComparison.Ordinal))
+                    _bus.Log(runId, "validation", "regenerating", text);
+            }
             else if (evt.Type == "error")
             {
                 var e = evt.Data is JsonElement je2 ? je2 : JsonSerializer.SerializeToElement(evt.Data, new JsonSerializerOptions(JsonSerializerDefaults.Web));
