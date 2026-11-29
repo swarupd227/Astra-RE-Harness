@@ -537,3 +537,16 @@ loop by E42. Java could not get past sign-off (E26–E28). Both exercise project
 **Re-run after the fixes (506b954 on Azure, 2026-11-28 16:53–16:55 UTC):** "Fix until green" on the C++ package — round 0
 test pack FAILED "Tests did not compile: 23 errors — CS0246 … 'StringReader' could not be found" (was ERRORED + stop),
 the loop regenerated, round 1: build passed, **all 29 tests passed**, quality passed — the C++ run is green end to end.
+**Java unblocked (2026-11-29, API 06d199d / frontend 1ce37bc on Azure):** "Java is a must-have target" — E44 + E45 fixed.
+E44. **(Done, 46637f2)** **No production archetype accepted Java** — `spring-rest-service` now lists `java` in
+     `compatibleSchemas`, Java gets a mapping note (`Prompts/java/scaffold-mapping.java-spring.md`: console I/O → request /
+     response, one REST operation per routine without `http_contracts`, status per outcome, legacy message text kept,
+     `BigDecimal` when the SME says so), Java Spring is the Java default, and a stack that cannot build the routine shows a
+     disabled "Generate" with the reason.
+E45. **(Done, 06d199d)** **Bug: Java → Java Spring came back as one upgraded `Main.java`** — `java.schema.json` is
+     `inPlaceModernization` (a Java-version upgrade of the routine's file), which beat the archetype. An archetype can now
+     say `"generation": "package"`; `spring-rest-service` does, so Java is generated as a full Spring service.
+**Re-run on Azure:** SimpleBankProject `withdraw` (signed spec caa92b3f) → Java Spring: 17 files / 616 lines, 0 TODOs
+(controller · service · repository · exception handler · `schema.sql` · `pom.xml` · 3 test classes), $0.17, 100 s.
+"Fix until green": round 0 already green — `mvn compile` passed, **all 13 tests passed (94.4 % line coverage)**, quality
+passed (no blocking findings; 1 major, 1 minor, 1 info). The Java run is green end to end.
