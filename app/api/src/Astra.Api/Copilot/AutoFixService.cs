@@ -52,10 +52,14 @@ public sealed class AutoFixService
     internal sealed record RoundResult(IReadOnlyList<ValidationRun> Runs)
     {
         public ValidationRun? Get(string stage) => Runs.FirstOrDefault(r => r.Stage == stage);
-        // When the round also ran the PHP/Java comparison it must pass too; SKIPPED (no vector could run fairly on both
-        // sides) does not block, because no regeneration can change that.
+        /// <summary>Set once an earlier round of the same loop could compare the code with the original: from then on a
+        /// regeneration that only makes the comparison impossible (renamed method, unrunnable inputs) is not a fix.</summary>
+        public bool MustCompare { get; init; }
+        // When the round also ran the PHP/Java comparison it must pass too. SKIPPED (no vector could run fairly on both
+        // sides) does not block a unit that was never comparable, because no regeneration can change that.
         public bool Green => Runs.Count > 0 && new[] { "COMPILE", "TEST_PACK", QualityValidator.Stage }.All(s => Get(s)?.Status == "PASSED")
-            && Get("EQUIVALENCE") is not { Status: not ("PASSED" or "SKIPPED") };
+            && Get("EQUIVALENCE") is not { Status: not ("PASSED" or "SKIPPED") }
+            && !(MustCompare && Get("EQUIVALENCE") is { Status: "SKIPPED" });
         public bool RunnerProblem => Runs.Any(r => r.Status == "ERRORED");
         public IReadOnlyList<ValidationRun> Failed => Runs.Where(r => r.Status == "FAILED").ToList();
         public int Score => Scoring(this);
@@ -86,6 +90,7 @@ public sealed class AutoFixService
         if (r.Get("EQUIVALENCE") is { } eq)
         {
             if (eq.Status == "PASSED") score += 3_000;
+            else if (eq.Status == "SKIPPED" && r.MustCompare) score -= 3_000;   // escaping the comparison is worse than failing it
             score += Metric(eq, "passed") * 100 - Metric(eq, "failed") * 100;
         }
         return score;
@@ -133,6 +138,7 @@ public sealed class AutoFixService
             }
 
             (int Score, int Round, string SnapshotUri)? best = null;
+            var compared = false;
             RoundResult? last = null;
             for (var round = 0; ; round++)
             {
@@ -152,7 +158,8 @@ public sealed class AutoFixService
                     scaffoldId = regenerated;
                 }
 
-                var result = await RunGatesAsync(runId, sp, scaffoldId.Value, equivalence, ct);
+                var result = await RunGatesAsync(runId, sp, scaffoldId.Value, equivalence, ct) with { MustCompare = compared };
+                compared |= result.Get("EQUIVALENCE")?.Status is "PASSED" or "FAILED";
                 last = result;
                 _bus.Publish(runId, "validation", "gates", "item", new { kind = "autofixRound", round, scaffoldId, score = result.Score, green = result.Green },
                     $"{(round == 0 ? "Starting point" : $"After round {round}")}: {result.Line}");

@@ -145,6 +145,10 @@ public class QualityReviewAndAutoFixTests
         // Behaving like the original never buys back a failing claim test pack.
         var testsRedEqGreen = new AutoFixService.RoundResult([Run("COMPILE", "PASSED"), Run("TEST_PACK", "FAILED", new { passed = 9, failed = 1 }), Run("QUALITY", "PASSED"), Run("EQUIVALENCE", "PASSED", new { passed = 4, failed = 0 })]);
         Assert.True(new AutoFixService.RoundResult(Gates("FAILED", 1, 3)).Score > testsRedEqGreen.Score);
+        // Once the loop could compare the code with the original, a regeneration that only escapes the comparison is no fix.
+        var escaped = new AutoFixService.RoundResult(Gates("SKIPPED", 0, 0)) { MustCompare = true };
+        Assert.False(escaped.Green);
+        Assert.True(new AutoFixService.RoundResult(Gates("FAILED", 1, 3)) { MustCompare = true }.Score > escaped.Score);
     }
 
     [Fact]
