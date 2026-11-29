@@ -82,7 +82,8 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
         // and target language, e.g. Java 11→21) transform the routine's
         // own file instead of substituting an unrelated archetype. Every
         // other schema keeps the existing archetype-based path untouched.
-        if (_schemas.GetById(request.SourceSchema)?.InPlaceModernization == true)
+        if (UsesInPlace(_schemas.GetById(request.SourceSchema),
+                _archetypes.PickForSubroutine(request.TargetPlatform, request.SubroutineName, request.SourceSchema)))
         {
             await foreach (var evt in GenerateInPlaceAsync(request, ct))
                 yield return evt;
@@ -951,6 +952,14 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
     /// prompt's instruction to cite only real ids.
     /// </summary>
     /// <summary>The file a source language's mapping onto a target family lives in, under that language's prompts.</summary>
+    /// <summary>
+    /// In-place modernization (the routine's own file, upgraded) applies to an in-place language unless the archetype
+    /// picked for it generates a full package — e.g. a Java business method that becomes a Spring Boot REST service.
+    /// </summary>
+    public static bool UsesInPlace(SpecSchema? schema, ArchetypeRegistry.LoadedArchetype? picked) =>
+        schema?.InPlaceModernization == true
+        && !string.Equals(picked?.Manifest.Generation, "package", StringComparison.OrdinalIgnoreCase);
+
     public static string ScaffoldMappingAssetFileName(string family) => $"scaffold-mapping.{family}.md";
 
     /// <summary>The source language's mapping note for this target family, or null when it has none.</summary>

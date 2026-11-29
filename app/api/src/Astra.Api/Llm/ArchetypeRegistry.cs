@@ -221,6 +221,12 @@ public sealed class ArchetypeRegistry
         public string? Owner { get; set; }
         public string? Status { get; set; }
         public string? PlatformReadiness { get; set; }
+        /// <summary>
+        /// "package": the archetype is always generated as a full package from its own structure — even for a source
+        /// language flagged in-place (Java → Java), where a routine would otherwise be upgraded inside its own file.
+        /// Absent: the schema decides (in-place languages transform the routine's file).
+        /// </summary>
+        public string? Generation { get; set; }
         public List<FileSpec> Files { get; set; } = new();
     }
 

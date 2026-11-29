@@ -11,6 +11,7 @@
   },
   "owner": "Nous · Java/Spring migration accelerator",
   "status": "production",
+  "generation": "package",
   "verification": {
     "sourceExecutionEquivalence": "not-wired",
     "sourceExecutionEquivalenceReason": "No source execution or HTTP parity replay is wired for this archetype (PHP track P7/P8; Java source execution not built); equivalence to the source is NOT claimed. The contract tests check the service against the signed spec, not against the running legacy application.",

@@ -135,6 +135,23 @@ public class SpringRestArchetypeTests
         Assert.Equal(("java-spring", "spring-rest-service"), (target.TargetStack, target.ArchetypeId));
     }
 
+    /// <summary>Java is flagged in-place (a Java-version upgrade), but the production REST archetype is a full Spring
+    /// package: a Java routine picked for it is generated from the archetype, not rewritten as one upgraded file.</summary>
+    [Fact]
+    public void A_package_archetype_overrides_in_place_generation()
+    {
+        var java = new Astra.Api.Llm.Schemas.SpecSchema { Id = "java", InPlaceModernization = true };
+        var rest = Archetypes.Value.PickForSubroutine("java-spring", "withdraw", "java")!;
+        Assert.Equal("package", rest.Manifest.Generation);
+        Assert.False(AnthropicScaffoldProvider.UsesInPlace(java, rest));
+
+        var legacy = Archetypes.Value.PickForSubroutine("java-spring", "WorkOrder", "java")!;
+        Assert.True(AnthropicScaffoldProvider.UsesInPlace(java, legacy));
+        Assert.True(AnthropicScaffoldProvider.UsesInPlace(java, null));
+        Assert.False(AnthropicScaffoldProvider.UsesInPlace(
+            new Astra.Api.Llm.Schemas.SpecSchema { Id = "php" }, rest));
+    }
+
     // ── the scaffold prompt ─────────────────────────────────────────────
 
     [Fact]
