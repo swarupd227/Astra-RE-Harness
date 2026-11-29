@@ -209,6 +209,37 @@ public static class FaithfulParts
         return result;
     }
 
+    /// <summary>
+    /// A stored package re-merged with the current rules (<see cref="Dedupe"/> over its src/*.cs files, runtime and
+    /// provenance left alone): the manifest JSON when anything changed, else null. The fix loop runs this before it
+    /// asks the model for anything, since a package written under older rules may only need the deterministic fix.
+    /// Pure.
+    /// </summary>
+    public static string? RemergeManifest(string manifestJson, string? ownClass)
+    {
+        System.Text.Json.Nodes.JsonNode? root;
+        try { root = System.Text.Json.Nodes.JsonNode.Parse(manifestJson); }
+        catch (System.Text.Json.JsonException) { return null; }
+        if (root?["files"] is not System.Text.Json.Nodes.JsonArray files) return null;
+        var nodes = files.OfType<System.Text.Json.Nodes.JsonObject>()
+            .Select(n => (Node: n, Path: (n["path"]?.GetValue<string>() ?? "").Replace('\\', '/'), Content: n["content"]?.GetValue<string>() ?? ""))
+            .Where(x => x.Path.StartsWith("src/", StringComparison.OrdinalIgnoreCase) && x.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+                        && !FaithfulConversion.IsReserved(x.Path) && !x.Path.EndsWith("Provenance.cs", StringComparison.OrdinalIgnoreCase)
+                        && x.Content.Length > 0)
+            // Main files before their parts, as the parts loop wrote them: the first copy of a member is the one kept.
+            .OrderBy(x => x.Path.Contains(".Part", StringComparison.OrdinalIgnoreCase) ? 1 : 0).ThenBy(x => x.Path, StringComparer.Ordinal)
+            .ToList();
+        var merged = Dedupe(nodes.Select(x => new FaithfulConversion.PackageFile(x.Path, "csharp", x.Content, [])).ToList(), ownClass);
+        var changed = false;
+        for (var i = 0; i < nodes.Count; i++)
+        {
+            if (merged[i].Content == nodes[i].Content) continue;
+            nodes[i].Node["content"] = merged[i].Content;
+            changed = true;
+        }
+        return changed ? root.ToJsonString() : null;
+    }
+
     private static IEnumerable<string> MemberNames(MemberDeclarationSyntax m) => m switch
     {
         MethodDeclarationSyntax x => [x.Identifier.Text],
@@ -255,11 +286,13 @@ public static class FaithfulParts
         MethodDeclarationSyntax x => $"method:{x.Identifier.Text}/{x.ParameterList.Parameters.Count}",
         ConstructorDeclarationSyntax x => $"ctor:{(x.Modifiers.Any(SyntaxKind.StaticKeyword) ? "static" : "")}/{x.ParameterList.Parameters.Count}",
         DestructorDeclarationSyntax => "dtor",
-        PropertyDeclarationSyntax x => $"prop:{x.Identifier.Text}",
+        // A field, a property and an event share one namespace in a type: one part's `int X;` and another's
+        // `int X { get; set; }` are the same member (CS0102 otherwise), so they key by name alone.
+        PropertyDeclarationSyntax x => $"name:{x.Identifier.Text}",
         IndexerDeclarationSyntax x => $"indexer/{x.ParameterList.Parameters.Count}",
-        FieldDeclarationSyntax x => "field:" + string.Join(",", x.Declaration.Variables.Select(v => v.Identifier.Text)),
-        EventFieldDeclarationSyntax x => "event:" + string.Join(",", x.Declaration.Variables.Select(v => v.Identifier.Text)),
-        EventDeclarationSyntax x => $"event:{x.Identifier.Text}",
+        FieldDeclarationSyntax x => "name:" + string.Join(",", x.Declaration.Variables.Select(v => v.Identifier.Text)),
+        EventFieldDeclarationSyntax x => "name:" + string.Join(",", x.Declaration.Variables.Select(v => v.Identifier.Text)),
+        EventDeclarationSyntax x => $"name:{x.Identifier.Text}",
         DelegateDeclarationSyntax x => $"delegate:{x.Identifier.Text}",
         OperatorDeclarationSyntax x => $"op:{x.OperatorToken.Text}/{x.ParameterList.Parameters.Count}",
         _ => "other:" + m.ToString().GetHashCode(StringComparison.Ordinal),

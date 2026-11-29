@@ -137,6 +137,11 @@ public sealed class AutoFixService
                 if (scaffoldId is null) { _bus.State(runId, "validation", "FAILED", $"Could not generate code for `{routineName}`."); return; }
             }
 
+            // A faithful package written under older rules may only need the deterministic merge (a member two parts both
+            // declared, a stub of a runtime type): apply the current rules before asking the model for anything.
+            if (targetStack.StartsWith("dotnet10-faithful", StringComparison.OrdinalIgnoreCase))
+                await RemergeAsync(runId, sp, db, blob, scaffoldId.Value, ct);
+
             (int Score, int Round, string SnapshotUri)? best = null;
             var compared = false;
             RoundResult? last = null;
@@ -270,6 +275,25 @@ public sealed class AutoFixService
         scaffold.PackageBlobUri = uri;
         await db.SaveChangesAsync(ct);
         _bus.Log(runId, "validation", "restoring", $"Restored the code from round {b.Round}.");
+    }
+
+    private async Task RemergeAsync(Guid runId, IServiceProvider sp, AppDbContext db, IBlobClient blob, Guid scaffoldId, CancellationToken ct)
+    {
+        try
+        {
+            var scaffold = await db.Scaffolds.FirstAsync(s => s.Id == scaffoldId, ct);
+            if (scaffold.PackageBlobUri is not { Length: > 0 } packageUri) return;
+            var merged = Astra.Api.Llm.FaithfulParts.RemergeManifest(await blob.GetTextAsync(packageUri, ct), ownClass: null);
+            if (merged is null) return;
+            var storage = sp.GetRequiredService<StorageOptions>();
+            scaffold.PackageBlobUri = await blob.PutTextAsync(storage.Buckets.Scaffolds, $"{scaffoldId}/manifest.json", merged, "application/json", ct);
+            await db.SaveChangesAsync(ct);
+            _bus.Log(runId, "validation", "remerging", "Re-merged the package's parts with the current rules (no model call).");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Re-merging scaffold {Scaffold} failed; continuing with the package as it is", scaffoldId);
+        }
     }
 
     private IServiceScope CreateScope(Persona persona, string displayName)

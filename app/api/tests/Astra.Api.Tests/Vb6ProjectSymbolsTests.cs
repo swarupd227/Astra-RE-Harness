@@ -211,6 +211,41 @@ public class Vb6ProjectSymbolsTests
         Assert.Contains(r, f => f.Path == "src/Stubs/Units/frmProgBar.cs");   // a dropped file is put back
     }
 
+    [Fact]
+    public void A_field_and_a_property_of_the_same_name_from_two_parts_are_one_member()
+    {
+        var a = new FaithfulConversion.PackageFile("src/Stubs/Units/ScheduleMod.Part2.cs", "csharp",
+            "namespace Faithful.Vb6App;\npublic partial struct GradeLevelStructure { public short TotalGradeLevels; }\n", []);
+        var b = new FaithfulConversion.PackageFile("src/Stubs/Units/ScheduleMod.Part3.cs", "csharp",
+            "namespace Faithful.Vb6App;\npublic partial struct GradeLevelStructure { public short TotalGradeLevels { get; set; } public string[] GradeNames; }\n", []);
+        var r = FaithfulParts.Dedupe([a, b]);
+        Assert.Contains("TotalGradeLevels", r[0].Content);
+        Assert.DoesNotContain("TotalGradeLevels", r[1].Content);
+        Assert.Contains("GradeNames", r[1].Content);
+    }
+
+    [Fact]
+    public void A_stored_package_is_re_merged_with_the_current_rules_and_left_alone_when_nothing_changes()
+    {
+        var manifest = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            files = new object[]
+            {
+                new { path = "src/Stubs/Units/S.Part3.cs", content = "namespace Faithful.Vb6App;\npublic partial struct G { public short X { get; set; } }\n" },
+                new { path = "src/Stubs/Units/S.cs", content = "namespace Faithful.Vb6App;\npublic partial struct G { public short X; }\n" },
+                new { path = "src/Vb6Runtime/Controls.cs", content = "runtime, untouched" },
+            },
+        });
+        var merged = FaithfulParts.RemergeManifest(manifest, null);
+        Assert.NotNull(merged);
+        using var doc = System.Text.Json.JsonDocument.Parse(merged!);
+        var files = doc.RootElement.GetProperty("files").EnumerateArray().ToDictionary(f => f.GetProperty("path").GetString()!, f => f.GetProperty("content").GetString()!);
+        Assert.Contains("short X;", files["src/Stubs/Units/S.cs"]);             // the main file's copy is kept
+        Assert.DoesNotContain("short X", files["src/Stubs/Units/S.Part3.cs"]);
+        Assert.Equal("runtime, untouched", files["src/Vb6Runtime/Controls.cs"]);
+        Assert.Null(FaithfulParts.RemergeManifest(merged!, null));            // already merged: nothing to do
+    }
+
     /// <summary>Re-merge a downloaded package with the current rules: set FAITHFUL_PACKAGE_DIR (and FAITHFUL_CLASS);
     /// every src/*.cs file is rewritten in place, so the folder can then be built.</summary>
     [Fact]

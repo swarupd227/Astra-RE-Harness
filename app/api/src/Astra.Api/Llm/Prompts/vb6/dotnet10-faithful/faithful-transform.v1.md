@@ -1,6 +1,6 @@
 ---
 id: vb6-faithful-transform
-version: v1.4
+version: v1.5
 schemaId: vb6
 targetStack: dotnet10-faithful
 kind: faithful-transform
@@ -112,7 +112,14 @@ Rules:
    function in lowerCamelCase (`short loadRates = 0;`), assign it where VB6 assigned the name, return it at every exit.
    Parameters are ByRef by default in VB6: a parameter without ByVal that the routine assigns (or ReDims) becomes
    `ref`; others may be by value. Optional parameters keep their defaults (last in the list); `IsMissing(p)` → a
-   nullable parameter and `p is null`. `ParamArray` → `params object[]`.
+   nullable parameter and `p is null`. `ParamArray` → `params object[]`. C# forbids a default on a `ref` parameter
+   and any required parameter after an optional one, so a routine with an `Optional ByRef` parameter that it
+   assigns becomes OVERLOADS: the full method takes every parameter with no defaults (the ByRef ones as `ref`),
+   and one overload per shorter call form the source uses declares a local for each omitted ByRef parameter
+   (initialised to the VB6 default) and calls the full method — e.g. for `Sub F(n As Integer, Optional s As String = "",
+   Optional k As Integer)`: `F(ref short n, string s, ref short k)` plus `F(ref short n) { short k = 0; F(ref n, "", ref k); }`.
+   A call with named arguments (`F a, k:=b`) maps to the overload whose parameters it fills. Every overload carries
+   the same `[SourceRoutine]`; call sites keep the argument list the source wrote.
 10. **Forms and controls.** A control's type follows the runtime (VSFlexGrid/MSFlexGrid → VbFlexGrid; ListBox →
     VbListBox; ComboBox → VbComboBox; CommonDialog → VbCommonDialog; …; any other ActiveX control (spin boxes, custom
     labels, date pickers) → VbActiveXControl, which has Caption, Text, Value, Min, Max, Locked, ListIndex and an indexer
