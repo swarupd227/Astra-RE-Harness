@@ -115,7 +115,22 @@ public sealed class AssemblyService
 
             // ── assemble ──
             _bus.Publish(id, Agent, "assemble", "stage", null, $"Merging {included.Count} packages into one project…");
-            var module = assembler.Assemble(included, new AssemblyOptions(row.Name));
+            // Entry units — those nothing else in the project calls — are what an assembler with a user interface gives a screen.
+            IReadOnlySet<Guid>? entries = null;
+            try
+            {
+                var graph = await sp.GetRequiredService<Astra.Api.Llm.Dependency.DependencyGraphBuilder>().BuildAsync(row.CorpusId, ct);
+                if (graph is not null)
+                {
+                    var ids = included.Select(u => u.UnitId).ToHashSet();
+                    entries = graph.Nodes.Where(n => n.IsRoot && ids.Contains(n.Id)).Select(n => n.Id).ToHashSet();
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "Assembly {Id}: call graph unavailable; every unit counts as an entry", id);
+            }
+            var module = assembler.Assemble(included, new AssemblyOptions(row.Name, EntryUnits: entries));
             row.FileCount = module.Files.Count;
             row.ReportJson = JsonSerializer.Serialize(new { report = module.Report, excluded }, Json);
             var blob = sp.GetRequiredService<IBlobClient>();
@@ -136,6 +151,8 @@ public sealed class AssemblyService
             // ── compile + test, one gate slot ──
             if (string.Equals(row.TargetStack, Astra.Api.Llm.FaithfulConversion.Stack, StringComparison.OrdinalIgnoreCase))
                 await DotnetGateAsync(db, blob, storage, row, module, ct);
+            else if (string.Equals(row.TargetStack, CompileValidator.ReactPythonStack, StringComparison.OrdinalIgnoreCase))
+                await ReactPythonGateAsync(db, blob, storage, row, module, ct);
             else
                 await GateAsync(db, sp.GetRequiredService<MavenClient>(), blob, storage, row, module, ct);
         }
@@ -353,6 +370,69 @@ public sealed class AssemblyService
                 await FinishAsync(db, row, "FAILED", "The application builds, but its tests did not run (the tests project does not build). The log says why.", ct);
             else
                 await FinishAsync(db, row, "FAILED", $"The application builds; {failed} of {total} tests fail together{skippedNote}. The log names them.", ct);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>
+    /// The React + Python gate for an assembled application, in this container (like the per-unit gates): the back end
+    /// gets a virtual environment, an import of every module and one pytest run over every unit's tests; the front end
+    /// `npm install` + build, then jest. One gate slot for the whole run.
+    /// </summary>
+    private async Task ReactPythonGateAsync(AppDbContext db, IBlobClient blob, StorageOptions storage, ModuleAssembly row, AssembledModule module, CancellationToken ct)
+    {
+        _bus.Publish(row.Id, Agent, "compile", "stage", null, "Waiting for a build slot…");
+        using var slot = await GateExecutorPool.Shared.AcquireAsync(ct, ahead =>
+        {
+            _bus.Log(row.Id, Agent, "compile", $"Waiting for a build slot ({ahead} queued).");
+            return Task.CompletedTask;
+        });
+        var dir = Path.Combine(Path.GetTempPath(), $"astra-assembly-{row.Id:N}");
+        var log = new StringBuilder();
+        try
+        {
+            foreach (var (path, content) in module.Files)
+            {
+                var abs = Path.Combine(dir, path);
+                Directory.CreateDirectory(Path.GetDirectoryName(abs)!);
+                await File.WriteAllTextAsync(abs, content, ct);
+            }
+            var backend = Path.Combine(dir, "backend");
+            var frontend = Path.Combine(dir, "frontend");
+            _bus.Publish(row.Id, Agent, "compile", "stage", null, "Building the assembled application (back end, then front end)…");
+            var (pyExit, pyLog) = await PythonRunner.CompileAsync(backend, ct);
+            log.AppendLine("=== backend: pip install + compileall + import every module ===").AppendLine(Tail(pyLog, 80_000));
+            var (npmExit, npmLog) = Directory.Exists(frontend) ? await CompileValidator.RunNpmBuildAsync(frontend, ct) : (0, "no front end\n");
+            log.AppendLine("=== frontend: npm install + build ===").AppendLine(Tail(npmLog, 60_000));
+            row.CompileStatus = pyExit == 0 && npmExit == 0 ? "PASSED" : "FAILED";
+            if (row.CompileStatus == "FAILED")
+            {
+                row.GateLogBlobUri = await blob.PutTextAsync(storage.Buckets.Scaffolds, $"assemblies/{row.Id:N}/gate.log", log.ToString(), "text/plain", ct);
+                await FinishAsync(db, row, "FAILED", $"Assembled {row.UnitCount} code units, but the application does not build ({(pyExit != 0 ? "back end" : "")}{(pyExit != 0 && npmExit != 0 ? " and " : "")}{(npmExit != 0 ? "front end" : "")}). The log says where.", ct);
+                return;
+            }
+            _bus.Publish(row.Id, Agent, "test", "stage", null, "Running every unit's tests together…");
+            var (testExit, testLog) = await PythonRunner.TestAsync(backend, ct);
+            log.AppendLine("=== backend: pytest over every unit ===").AppendLine(Tail(testLog, 120_000));
+            var py = PythonRunner.ParseSummary(testLog) ?? (0, 0, 0, 0);
+            var (jestExit, jestLog) = Directory.Exists(frontend) ? await TestPackValidator.RunNpmTestAsync(frontend, ct) : (0, "");
+            log.AppendLine("=== frontend: jest ===").AppendLine(Tail(jestLog, 60_000));
+            var jest = System.Text.RegularExpressions.Regex.Match(jestLog, @"Tests:\s+(?:(?<f>\d+) failed, )?(?:(?<s>\d+) skipped, )?(?:(?<p>\d+) passed, )?(?<t>\d+) total");
+            int jt = jest.Success ? int.Parse(jest.Groups["t"].Value) : 0, jf = jest.Success && jest.Groups["f"].Success ? int.Parse(jest.Groups["f"].Value) : 0;
+            row.TestsTotal = py.Total + jt;
+            row.TestsFailed = py.Failed + jf;
+            row.GateLogBlobUri = await blob.PutTextAsync(storage.Buckets.Scaffolds, $"assemblies/{row.Id:N}/gate.log", log.ToString(), "text/plain", ct);
+            var ran = py.Total + jt > 0;
+            row.TestStatus = !ran ? "ERRORED" : testExit == 0 && jestExit == 0 && row.TestsFailed == 0 ? "PASSED" : "FAILED";
+            if (row.TestStatus == "PASSED")
+                await FinishAsync(db, row, "PASSED", $"One application from {row.UnitCount} code units: it builds and all {row.TestsTotal} tests pass ({py.Total} back end, {jt} front end).", ct);
+            else if (row.TestStatus == "ERRORED")
+                await FinishAsync(db, row, "FAILED", "The application builds, but its tests did not run. The log says why.", ct);
+            else
+                await FinishAsync(db, row, "FAILED", $"The application builds; {row.TestsFailed} of {row.TestsTotal} tests fail together. The log names them.", ct);
         }
         finally
         {

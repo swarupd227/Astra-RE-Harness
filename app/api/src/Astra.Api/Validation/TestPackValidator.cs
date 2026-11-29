@@ -992,7 +992,7 @@ public sealed class TestPackValidator
     /// note on <see cref="CompileValidator"/>'s equivalent helper for why
     /// `npm install` rather than `npm ci`.
     /// </summary>
-    private static async Task<(int ExitCode, string Log)> RunNpmTestAsync(
+    internal static async Task<(int ExitCode, string Log)> RunNpmTestAsync(
         string workDir, CancellationToken ct)
     {
         var (installExit, installLog) = await RunNpmAsync(workDir, "install", ct);

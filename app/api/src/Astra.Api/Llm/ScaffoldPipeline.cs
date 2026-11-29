@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Astra.Api.Audit;
 using Astra.Api.Auth;
+using Astra.Api.Llm.Archetypes;
 using Astra.Api.Office;
 using Astra.Api.Persistence;
 using Astra.Api.Persistence.Entities;
@@ -30,6 +31,7 @@ public sealed class ScaffoldPipeline
     private readonly IAuditLogger _audit;
     private readonly DevPersonaContext _persona;
     private readonly ILogger<ScaffoldPipeline> _logger;
+    private readonly ArchetypeRegistry? _archetypes;
 
     public ScaffoldPipeline(
         IScaffoldProvider provider,
@@ -38,8 +40,10 @@ public sealed class ScaffoldPipeline
         StorageOptions storage,
         IAuditLogger audit,
         DevPersonaContext persona,
-        ILogger<ScaffoldPipeline> logger)
+        ILogger<ScaffoldPipeline> logger,
+        ArchetypeRegistry? archetypes = null)
     {
+        _archetypes = archetypes;
         _provider = provider;
         _db = db;
         _blob = blob;
@@ -278,6 +282,25 @@ public sealed class ScaffoldPipeline
             });
             filesJson = array.ToJsonString();
             (fileCount, totalLines) = (array.Count, array.Sum(n => n?["lineCount"]?.GetValue<int>() ?? 0));
+        }
+
+        // The archetype's dependency pins are a floor: a regenerated package never goes back to an older, advisory-listed version.
+        if (_archetypes is not null && string.Equals(targetStack, Validation.CompileValidator.ReactPythonStack, StringComparison.OrdinalIgnoreCase))
+        {
+            var reference = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var a in _archetypes.All().Where(a => string.Equals(a.Manifest.TargetStack, targetStack, StringComparison.OrdinalIgnoreCase)))
+                foreach (var f in a.Files.Where(f => f.Path is DependencyFloor.PackageJson or DependencyFloor.Requirements))
+                    reference.TryAdd(f.Path, f.Content);
+            if (reference.Count > 0)
+            {
+                var array = System.Text.Json.Nodes.JsonNode.Parse(filesJson)!.AsArray();
+                var raised = DependencyFloor.Apply(array, reference);
+                if (raised.Count > 0)
+                {
+                    filesJson = array.ToJsonString();
+                    _logger.LogInformation("Scaffold for spec {Spec}: raised to the archetype's pins: {Raised}", spec.Id, string.Join(", ", raised));
+                }
+            }
         }
 
         // Persist the LlmCall row — using the prompt id/version the

@@ -802,7 +802,7 @@ public sealed class CompileValidator
     /// package.json's version ranges instead. Less reproducible than a
     /// committed lockfile, but the only viable choice given that constraint.
     /// </summary>
-    private static async Task<(int ExitCode, string Log)> RunNpmBuildAsync(
+    internal static async Task<(int ExitCode, string Log)> RunNpmBuildAsync(
         string workDir, CancellationToken ct)
     {
         var (installExit, installLog) = await RunNpmAsync(workDir, "install", ct);

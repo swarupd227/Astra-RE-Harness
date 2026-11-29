@@ -12,7 +12,9 @@ public sealed record UnitPackage(
     DateTimeOffset? GeneratedAt = null);
 
 /// <summary>What to call the assembled application.</summary>
-public sealed record AssemblyOptions(string ModuleName, string? BasePackage = null);
+/// <param name="EntryUnits">The units a user starts — nothing else in the project calls them (from the call graph). An
+/// assembler with a user interface gives these a screen; null means every unit is an entry.</param>
+public sealed record AssemblyOptions(string ModuleName, string? BasePackage = null, IReadOnlySet<Guid>? EntryUnits = null);
 
 /// <summary>A unit that went into the application, and the package its code now lives in.</summary>
 public sealed record AssembledUnit(Guid UnitId, string UnitName, string SourcePath, Guid ScaffoldId, string Package, int FileCount);
@@ -48,7 +50,7 @@ public interface IModuleAssembler
 
 public static class ModuleAssemblers
 {
-    private static readonly IModuleAssembler[] All = { new JavaSpringAssembler(), new DotnetFaithfulAssembler() };
+    private static readonly IModuleAssembler[] All = { new JavaSpringAssembler(), new DotnetFaithfulAssembler(), new ReactPythonAssembler() };
 
     /// <summary>The assembler for a target stack, or null when that stack cannot be assembled yet.</summary>
     public static IModuleAssembler? For(string targetStack) =>
