@@ -180,6 +180,37 @@ public class Vb6ProjectSymbolsTests
         Assert.Null(FaithfulConversion.KeepUntouchedPart(null, previous, Part(1), "frmX"));
     }
 
+    [Fact]
+    public void A_repair_answer_keeps_the_declarations_it_dropped_unless_the_errors_name_them()
+    {
+        var before = new List<FaithfulConversion.PackageFile>
+        {
+            new("src/clsX.cs", "csharp", """
+                namespace Faithful.Vb6App;
+                public partial class clsX
+                {
+                    private string mvarDataPath = "";
+                    private string mvarUserPath = "";
+                    private int mBroken;
+                }
+                public enum ReturnFolderPathType { GetExactFolder = 1 }
+                """, []),
+            new("src/Stubs/Units/frmProgBar.cs", "csharp", "namespace Faithful.Vb6App;\npublic partial class frmProgBar : VbForm { public void Showme(string s) { } }\n", []),
+        };
+        var answer = new List<FaithfulConversion.PackageFile>
+        {
+            new("src/clsX.cs", "csharp", "namespace Faithful.Vb6App;\npublic partial class clsX\n{\n    private string mvarUserPath = \"\";\n}\n", []),
+        };
+        const string hint = "src/clsX.cs(6,5): error CS0102: The type 'clsX' already contains a definition for 'mBroken'";
+        var r = FaithfulParts.RestoreDropped(answer, before, hint);
+        var main = r.Single(f => f.Path == "src/clsX.cs").Content;
+        Assert.Contains("mvarDataPath", main);                 // dropped, put back
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(main, "mvarUserPath"));   // kept, not doubled
+        Assert.DoesNotContain("mBroken", main);                // the error named it: dropping it was the fix
+        Assert.Contains("enum ReturnFolderPathType", main);    // a dropped type is put back
+        Assert.Contains(r, f => f.Path == "src/Stubs/Units/frmProgBar.cs");   // a dropped file is put back
+    }
+
     /// <summary>Re-merge a downloaded package with the current rules: set FAITHFUL_PACKAGE_DIR (and FAITHFUL_CLASS);
     /// every src/*.cs file is rewritten in place, so the folder can then be built.</summary>
     [Fact]

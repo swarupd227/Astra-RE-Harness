@@ -145,6 +145,79 @@ public static class FaithfulParts
         return routineNames.Distinct(StringComparer.OrdinalIgnoreCase).Where(n => !declared.Contains(n)).ToList();
     }
 
+    /// <summary>
+    /// A repair answer for one part must change only what the errors need. Whatever the part had before and the answer
+    /// dropped — a whole file, a type, or a member of a type (field, property, method) — is put back, unless the repair
+    /// hint names it (then dropping it may be the fix). Other parts kept as they were rely on those declarations, so a
+    /// part that "tidies" its declarations would otherwise break code that compiled. Pure.
+    /// </summary>
+    public static List<FaithfulConversion.PackageFile> RestoreDropped(
+        IReadOnlyList<FaithfulConversion.PackageFile> answer, IReadOnlyList<FaithfulConversion.PackageFile> previous, string? repairHint)
+    {
+        var hint = repairHint ?? "";
+        bool Named(string name) => name.Length > 0 && System.Text.RegularExpressions.Regex.IsMatch(hint, $@"\b{System.Text.RegularExpressions.Regex.Escape(name)}\b");
+        var result = answer.ToList();
+        foreach (var before in previous)
+        {
+            var i = result.FindIndex(f => string.Equals(f.Path, before.Path, StringComparison.OrdinalIgnoreCase));
+            if (i < 0)
+            {
+                if (!hint.Contains(before.Path, StringComparison.OrdinalIgnoreCase)) result.Add(before);
+                continue;
+            }
+            if (!before.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) continue;
+            var oldTree = CSharpSyntaxTree.ParseText(before.Content);
+            var newTree = CSharpSyntaxTree.ParseText(result[i].Content);
+            if (oldTree.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error)
+                || newTree.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error)) continue;
+            var oldRoot = oldTree.GetCompilationUnitRoot();
+            var newRoot = newTree.GetCompilationUnitRoot();
+            var newTypes = newRoot.DescendantNodes().OfType<BaseTypeDeclarationSyntax>().ToDictionary(WholeTypeKey, t => t, StringComparer.Ordinal);
+            var changed = false;
+
+            // Members a surviving type lost.
+            var lost = new Dictionary<TypeDeclarationSyntax, List<MemberDeclarationSyntax>>();
+            var lostTypes = new List<BaseTypeDeclarationSyntax>();
+            foreach (var oldType in oldRoot.DescendantNodes().OfType<BaseTypeDeclarationSyntax>()
+                         .Where(t => t.Parent is BaseNamespaceDeclarationSyntax or CompilationUnitSyntax))
+            {
+                if (!newTypes.TryGetValue(WholeTypeKey(oldType), out var newType))
+                {
+                    if (!Named(oldType.Identifier.Text)) lostTypes.Add(oldType);
+                    continue;
+                }
+                if (oldType is not TypeDeclarationSyntax oldT || newType is not TypeDeclarationSyntax newT) continue;
+                var have = newT.Members.Where(m => m is not BaseTypeDeclarationSyntax).Select(MemberKey).ToHashSet(StringComparer.Ordinal);
+                var missing = oldT.Members.Where(m => m is not BaseTypeDeclarationSyntax && !have.Contains(MemberKey(m)) && !MemberNames(m).Any(Named)).ToList();
+                if (missing.Count > 0) lost[newT] = missing;
+            }
+            if (lost.Count > 0)
+            {
+                newRoot = newRoot.ReplaceNodes(lost.Keys, (o, r) => r.AddMembers(lost[o].ToArray()));
+                changed = true;
+            }
+            if (lostTypes.Count > 0)
+            {
+                var ns = newRoot.Members.OfType<BaseNamespaceDeclarationSyntax>().FirstOrDefault();
+                newRoot = ns is null
+                    ? newRoot.AddMembers(lostTypes.Cast<MemberDeclarationSyntax>().ToArray())
+                    : newRoot.ReplaceNode(ns, ns.AddMembers(lostTypes.Cast<MemberDeclarationSyntax>().ToArray()));
+                changed = true;
+            }
+            if (changed) result[i] = result[i] with { Content = newRoot.ToFullString() };
+        }
+        return result;
+    }
+
+    private static IEnumerable<string> MemberNames(MemberDeclarationSyntax m) => m switch
+    {
+        MethodDeclarationSyntax x => [x.Identifier.Text],
+        PropertyDeclarationSyntax x => [x.Identifier.Text],
+        EventDeclarationSyntax x => [x.Identifier.Text],
+        BaseFieldDeclarationSyntax x => x.Declaration.Variables.Select(v => v.Identifier.Text),
+        _ => [],
+    };
+
     /// <summary>The method and property declarations of a C# file without bodies or attributes (one line each).</summary>
     public static IEnumerable<string> MemberSignatures(string content)
     {

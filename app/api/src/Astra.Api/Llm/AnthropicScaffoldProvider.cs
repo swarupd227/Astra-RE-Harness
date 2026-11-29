@@ -696,6 +696,13 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
                     }
                 }
             }
+            // A repair answer changes only what the errors need: declarations and files it dropped are put back, since
+            // the parts kept as they were still use them.
+            if (FaithfulConversion.SupportsParts(request.SourceSchema) && !string.IsNullOrWhiteSpace(request.RepairHint))
+            {
+                var before = FaithfulConversion.PreviousPartFiles(request.PreviousPackageFilesJson, part, unit.ClassName);
+                if (before.Count > 0) partFiles = FaithfulParts.RestoreDropped(partFiles, before, request.RepairHint);
+            }
             written.Add(partFiles);
         }
 
