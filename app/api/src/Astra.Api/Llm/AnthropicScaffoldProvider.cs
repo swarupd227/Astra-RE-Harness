@@ -623,7 +623,9 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
                               "\n\n## Repair only these routines\n\nEvery error of this part is inside " +
                               string.Join(", ", routineRepair.Names.Select(n => $"`{n}`")) + ". The rest of " + part.MainFile +
                               " compiled and is kept exactly as it is. Here is their current C#:\n\n```csharp\n" + routineRepair.CurrentCode +
-                              "\n```\n\nReturn " + part.MainFile + " declaring the same partial class with ONLY these routines, corrected " +
+                              "\n```\n" +
+                              string.Concat((routineRepair.Stubs ?? []).Select(s => $"\nThe stub file `{s.Path}` also has errors; return it whole, corrected:\n\n```csharp\n{s.Content.TrimEnd()}\n```\n")) +
+                              "\nReturn " + part.MainFile + " declaring the same partial class with ONLY these routines, corrected " +
                               "(overloads are allowed; keep every [SourceRoutine] and [SpecClaim]), plus any NEW stub files they need. " +
                               "Do not return any other routine. If a fix changes how a routine is called, its callers are repaired in the next round.";
             }

@@ -301,7 +301,9 @@ public sealed record GateFailureDigest(
                     "A struct cannot be passed as `ref ValueType`/`ref Array`: use the runtime's typed helper where there " +
                     "is one (VB6 record files: `Vb.FileGet(n, ref rec, r)`), otherwise copy it into a `ValueType` local, " +
                     "pass that, and copy it back.",
-        "CS1620" => "The callee declares that parameter `ref` (or `out`): pass the argument with the same keyword, from a " +
+        "CS1737" => "Every optional parameter must come after all required ones. Do not reorder the source's parameters: " +
+                    "make the earlier optional ones required too, and add an overload per shorter call form the callers use.",
+        "CS1620" =>"The callee declares that parameter `ref` (or `out`): pass the argument with the same keyword, from a " +
                     "variable (declare a local when the source passed an expression).",
         "CS0102" => "The type declares that member twice (often once in a part and once in a stub): keep one declaration.",
         _ => null,

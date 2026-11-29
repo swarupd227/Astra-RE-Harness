@@ -607,7 +607,7 @@ public static class FaithfulConversion
     }
 
     /// <summary>The routines of one part a repair can be limited to, with their current C# and the part's file before.</summary>
-    public sealed record RoutineRepair(IReadOnlyList<string> Names, string CurrentCode, PackageFile Previous);
+    public sealed record RoutineRepair(IReadOnlyList<string> Names, string CurrentCode, PackageFile Previous, IReadOnlyList<PackageFile>? Stubs = null);
 
     /// <summary>
     /// In a repair of a unit converted in parts: when every error the hint places in this part's files falls inside a
@@ -625,8 +625,14 @@ public static class FaithfulConversion
             .Select(m => (File: m.Groups["f"].Value.Replace('\\', '/'), Line: int.Parse(m.Groups["l"].Value)))
             .ToList();
         var ownFiles = mine.Select(f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var here = locations.Where(l => ownFiles.Contains(l.File)).ToList();
-        if (here.Count == 0 || here.Any(l => !string.Equals(l.File, main.Path, StringComparison.OrdinalIgnoreCase))) return null;
+        var all = locations.Where(l => ownFiles.Contains(l.File)).ToList();
+        // Errors in this part's stub files (small) are repaired with the routines: the stub is shown and returned whole.
+        var stubs = mine.Where(f => f.Path.StartsWith("src/Stubs/", StringComparison.OrdinalIgnoreCase)
+                                    && all.Any(l => string.Equals(l.File, f.Path, StringComparison.OrdinalIgnoreCase)))
+                        .ToList();
+        var here = all.Where(l => string.Equals(l.File, main.Path, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (all.Count == 0 || here.Count + all.Count(l => stubs.Any(s => string.Equals(s.Path, l.File, StringComparison.OrdinalIgnoreCase))) != all.Count) return null;
+        if (here.Count == 0) return null;   // only stub errors: the part is small work either way, regenerate it
 
         var root = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(main.Content).GetRoot();
         var text = root.SyntaxTree.GetText();
@@ -648,7 +654,7 @@ public static class FaithfulConversion
         if (names.Count == 0 || names.Count > maxRoutines) return null;
         // Every overload of a named routine is rewritten with it (a fix may add or merge overloads).
         var code = string.Join("\n\n", members.Where(x => names.Contains(FaithfulParts.RoutineName(x))).Select(x => x.ToFullString().Trim()));
-        return new RoutineRepair(names, code, main);
+        return new RoutineRepair(names, code, main, stubs);
     }
 
     public static string PreviousPackageSection(string? filesJson)

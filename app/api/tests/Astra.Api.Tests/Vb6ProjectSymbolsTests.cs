@@ -313,8 +313,18 @@ public class Vb6ProjectSymbolsTests
         Assert.Contains("void GetPrinters", plan.CurrentCode);
         Assert.DoesNotContain("Caller", plan.CurrentCode);
 
-        // An error in a stub, or outside any routine, regenerates the part instead.
+        // An error outside any routine regenerates the part instead.
         Assert.Null(FaithfulConversion.RoutinesToRepair("- `src/ScheduleMod.Part2.cs:3` CS0102: dup", previous, part, "ScheduleMod"));
+
+        // A routine error plus an error in one of the part's stub files: the stub is repaired with the routine.
+        var withStub = System.Text.Json.JsonSerializer.Serialize(new object[]
+        {
+            new { path = "src/ScheduleMod.Part2.cs", content = Part2 },
+            new { path = "src/Stubs/Units/cLookup.Part2.cs", content = "namespace Faithful.Vb6App;\npublic partial class cLookup { public void F(ref short x = 0) { } }\n" },
+        });
+        var both = FaithfulConversion.RoutinesToRepair(hint + "\n- `src/Stubs/Units/cLookup.Part2.cs:2` CS1741: default on ref", withStub, part, "ScheduleMod");
+        Assert.NotNull(both);
+        Assert.Equal(["src/Stubs/Units/cLookup.Part2.cs"], both!.Stubs!.Select(s => s.Path));
         Assert.Null(FaithfulConversion.RoutinesToRepair(null, previous, part, "ScheduleMod"));
     }
 
