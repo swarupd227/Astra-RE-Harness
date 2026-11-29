@@ -283,7 +283,15 @@ public sealed class AutoFixService
         {
             var scaffold = await db.Scaffolds.FirstAsync(s => s.Id == scaffoldId, ct);
             if (scaffold.PackageBlobUri is not { Length: > 0 } packageUri) return;
-            var merged = Astra.Api.Llm.FaithfulParts.RemergeManifest(await blob.GetTextAsync(packageUri, ct), ownClass: null);
+            // A package whose last build passed is left exactly as it is: the merge exists to rescue failing ones.
+            var lastCompile = await db.ValidationRuns.AsNoTracking()
+                .Where(r => r.ScaffoldId == scaffoldId && r.Stage == "COMPILE")
+                .OrderByDescending(r => r.StartedAt).Select(r => r.Status).FirstOrDefaultAsync(ct);
+            if (lastCompile == "PASSED") return;
+            var runtime = sp.GetRequiredService<Astra.Api.Llm.Archetypes.ArchetypeRegistry>().Get("dotnet10-faithful", "faithful-vb6-unit")?.Files
+                .Where(f => f.Path.Replace('\\', '/').StartsWith("src/Vb6Runtime/", StringComparison.OrdinalIgnoreCase))
+                .ToDictionary(f => f.Path.Replace('\\', '/'), f => f.Content, StringComparer.OrdinalIgnoreCase);
+            var merged = Astra.Api.Llm.FaithfulParts.RemergeManifest(await blob.GetTextAsync(packageUri, ct), ownClass: null, runtime);
             if (merged is null) return;
             var storage = sp.GetRequiredService<StorageOptions>();
             scaffold.PackageBlobUri = await blob.PutTextAsync(storage.Buckets.Scaffolds, $"{scaffoldId}/manifest.json", merged, "application/json", ct);

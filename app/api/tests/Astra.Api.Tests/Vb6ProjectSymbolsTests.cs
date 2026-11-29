@@ -260,6 +260,26 @@ public class Vb6ProjectSymbolsTests
         Assert.Equal(other, r[1]);                        // not a VB6 file: untouched
     }
 
+    [Fact]
+    public void A_re_merge_brings_the_packages_runtime_up_to_date_so_rewritten_calls_compile()
+    {
+        var manifest = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            files = new object[]
+            {
+                new { path = "src/Vb6Runtime/Interaction.cs", content = "old runtime" },
+                new { path = "src/Provenance.cs", content = "provenance" },
+                new { path = "src/X.cs", content = "using Faithful.Vb6;\nnamespace Faithful.Vb6App;\npublic class X { }\n" },
+            },
+        });
+        var current = new Dictionary<string, string> { ["src/Vb6Runtime/Interaction.cs"] = "new runtime" };
+        var merged = FaithfulParts.RemergeManifest(manifest, null, current);
+        Assert.NotNull(merged);
+        Assert.Contains("new runtime", merged);
+        Assert.Contains("provenance", merged);                    // not in the map: left alone
+        Assert.Null(FaithfulParts.RemergeManifest(merged!, null, current));
+    }
+
     /// <summary>Re-merge a downloaded package with the current rules: set FAITHFUL_PACKAGE_DIR (and FAITHFUL_CLASS);
     /// every src/*.cs file is rewritten in place, so the folder can then be built.</summary>
     [Fact]

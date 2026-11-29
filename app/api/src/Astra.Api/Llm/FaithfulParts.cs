@@ -215,12 +215,26 @@ public static class FaithfulParts
     /// asks the model for anything, since a package written under older rules may only need the deterministic fix.
     /// Pure.
     /// </summary>
-    public static string? RemergeManifest(string manifestJson, string? ownClass)
+    public static string? RemergeManifest(string manifestJson, string? ownClass, IReadOnlyDictionary<string, string>? currentReserved = null)
     {
         System.Text.Json.Nodes.JsonNode? root;
         try { root = System.Text.Json.Nodes.JsonNode.Parse(manifestJson); }
         catch (System.Text.Json.JsonException) { return null; }
         if (root?["files"] is not System.Text.Json.Nodes.JsonArray files) return null;
+
+        // The reviewed runtime the package carries is refreshed to the current archetype's: the rules below may write
+        // calls (Vb.FileGet overloads) that only the current runtime has.
+        var refreshed = false;
+        if (currentReserved is not null)
+            foreach (var n in files.OfType<System.Text.Json.Nodes.JsonObject>())
+            {
+                var path = (n["path"]?.GetValue<string>() ?? "").Replace('\\', '/');
+                if (FaithfulConversion.IsReserved(path) && currentReserved.TryGetValue(path, out var now) && n["content"]?.GetValue<string>() != now)
+                {
+                    n["content"] = now;
+                    refreshed = true;
+                }
+            }
         var nodes = files.OfType<System.Text.Json.Nodes.JsonObject>()
             .Select(n => (Node: n, Path: (n["path"]?.GetValue<string>() ?? "").Replace('\\', '/'), Content: n["content"]?.GetValue<string>() ?? ""))
             .Where(x => x.Path.StartsWith("src/", StringComparison.OrdinalIgnoreCase) && x.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
@@ -230,7 +244,7 @@ public static class FaithfulParts
             .OrderBy(x => x.Path.Contains(".Part", StringComparison.OrdinalIgnoreCase) ? 1 : 0).ThenBy(x => x.Path, StringComparer.Ordinal)
             .ToList();
         var merged = Dedupe(nodes.Select(x => new FaithfulConversion.PackageFile(x.Path, "csharp", x.Content, [])).ToList(), ownClass);
-        var changed = false;
+        var changed = refreshed;
         for (var i = 0; i < nodes.Count; i++)
         {
             if (merged[i].Content == nodes[i].Content) continue;
