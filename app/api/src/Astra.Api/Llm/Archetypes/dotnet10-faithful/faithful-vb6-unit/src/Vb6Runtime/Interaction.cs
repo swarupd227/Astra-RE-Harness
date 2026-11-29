@@ -151,6 +151,16 @@ public static class Vb
     /// <summary>Lets the UI repaint in VB6; a web page repaints on its own, so nothing to do.</summary>
     public static void DoEvents() { }
 
+    /// <summary>VB6 <c>Get #n, rec, value</c> for a record of a user-defined Type: <c>FileSystem.FileGet</c> takes
+    /// <c>ref ValueType</c>, which C# will not bind to <c>ref</c> of a concrete struct, so the record is boxed, read and
+    /// copied back. Same file, same record layout, same semantics as VB6.</summary>
+    public static void FileGet<T>(int fileNumber, ref T value, long recordNumber = -1) where T : struct
+    {
+        ValueType boxed = value;
+        Microsoft.VisualBasic.FileSystem.FileGet(fileNumber, ref boxed, recordNumber);
+        value = (T)boxed;
+    }
+
     /// <summary>VB6 <c>SendKeys</c>: synthesised keystrokes have no meaning on a web page; the keys are recorded on
     /// <see cref="SentKeys"/> so a test can see what the routine sent.</summary>
     public static void SendKeys(string keys, bool wait = false) => SentKeys.Add(keys);

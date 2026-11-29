@@ -229,6 +229,8 @@ public sealed record GateFailureDigest(
                 sb.AppendLine($"- {Where(e)} {e.Code}: {e.Message}");
                 var line = OffendingLine(e, readFile);
                 if (line is not null) sb.AppendLine($"  the line was: `{line}`");
+                var fix = CompileFix(e.Code, e.Message);
+                if (fix is not null) sb.AppendLine($"  fix: {fix}");
             }
         }
         if (FailedTests.Count > 0)
@@ -283,6 +285,27 @@ public sealed record GateFailureDigest(
         }
         return null;
     }
+
+    /// <summary>
+    /// The known way out of a compiler error that a model, left to itself, tends to repeat round after round: said
+    /// under the error in a repair hint. Null when the error needs no particular advice.
+    /// </summary>
+    public static string? CompileFix(string code, string message) => code switch
+    {
+        "CS1741" => "C# allows no default on a ref or out parameter, and no required parameter after an optional one. " +
+                    "Write overloads instead: the full method with every parameter and no defaults, plus one overload " +
+                    "per shorter call form the callers use, which declares a local for each omitted argument and calls " +
+                    "the full method. Callers keep their argument lists.",
+        "CS1503" when message.Contains("to 'ref System.Array'", StringComparison.Ordinal)
+                   || message.Contains("to 'ref System.ValueType'", StringComparison.Ordinal) =>
+                    "A struct cannot be passed as `ref ValueType`/`ref Array`: use the runtime's typed helper where there " +
+                    "is one (VB6 record files: `Vb.FileGet(n, ref rec, r)`), otherwise copy it into a `ValueType` local, " +
+                    "pass that, and copy it back.",
+        "CS1620" => "The callee declares that parameter `ref` (or `out`): pass the argument with the same keyword, from a " +
+                    "variable (declare a local when the source passed an expression).",
+        "CS0102" => "The type declares that member twice (often once in a part and once in a stub): keep one declaration.",
+        _ => null,
+    };
 
     /// <summary>What the common failures usually mean, in one sentence.</summary>
     public static string? Hint(string code, string message) => code switch

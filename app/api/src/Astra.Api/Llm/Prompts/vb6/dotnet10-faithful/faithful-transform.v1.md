@@ -1,6 +1,6 @@
 ---
 id: vb6-faithful-transform
-version: v1.5
+version: v1.6
 schemaId: vb6
 targetStack: dotnet10-faithful
 kind: faithful-transform
@@ -39,7 +39,7 @@ You are given:
 7. The VB6 RUNTIME already in the package — namespace `Faithful.Vb6`: controls (VbLabel, VbTextBox, VbComboBox,
    VbListBox, VbCheckBox, VbOptionButton, VbCommandButton, VbFrame, VbFlexGrid, VbPictureBox, VbTimer, VbProgressBar,
    VbControl, VbControlArray<T>, indexers for List/ItemData/Selected/TextMatrix/ColWidth), Vb.MsgBox/Vb.InputBox/
-   Vb.DoEvents/Vb.SendKeys/Vb.LoadResPicture/Vb.LoadPicture/Vb.vbModal, VbMsgBoxStyle/VbMsgBoxResult, App (Path, Title, EXEName, Dialogs), Err (Number,
+   Vb.DoEvents/Vb.FileGet/Vb.SendKeys/Vb.LoadResPicture/Vb.LoadPicture/Vb.vbModal, VbMsgBoxStyle/VbMsgBoxResult, App (Path, Title, EXEName, Dialogs), Err (Number,
    Description, Source, Set(ex), Clear(), Raise(n, src, desc)), VbException, VbForm (Load, Show, Hide, Unload,
    Refresh, Caption, Visible, protected virtual Form_Load / Form_Unload(ref short cancel)), VbFormView<TForm>,
    Forms.Get<T>() / Forms.Release<T>(), Layout.Style(control) / Layout.FormStyle(form). Never redefine any of these.
@@ -93,7 +93,9 @@ Rules:
    DateSerial, TimeSerial, Weekday, Timer), Financial.*, VBMath.Rnd, and FileSystem.* for VB-style file I/O (FreeFile,
    FileOpen with OpenMode/OpenAccess, LineInput, Input, Print, PrintLine, Write, WriteLine, FileGet, FilePut, Seek,
    LOF, EOF, FileClose, Kill, Dir, FileCopy, MkDir, FileLen, FileDateTime, Rename) — `Open f For Random As #n Len = L`
-   → `FileSystem.FileOpen(n, f, OpenMode.Random, RecordLength: L)`, `Get #n, r, rec` → `FileSystem.FileGet(n, ref rec, r)`.
+   → `FileSystem.FileOpen(n, f, OpenMode.Random, RecordLength: L)`, `Get #n, r, rec` → `Vb.FileGet(n, ref rec, r)` (a record of a user-defined Type is a struct, which C# cannot pass
+   as `ref ValueType` to `FileSystem.FileGet` — `Vb.FileGet` boxes it for you; strings and numbers may use either),
+   `Put #n, r, rec` → `FileSystem.FilePut(n, rec, r)`.
    `FileSystem.FileOpen`'s parameters are (FileNumber, FileName, Mode, Access, Share, RecordLength): pass Access and
    Share by name (`Share: OpenShare.Shared`, `Access: OpenAccess.Read`), never positionally out of order. VB6's own
    constants that .NET lacks come from Faithful.Vb6, always written with their class: `VbKey.vbKeyReturn`,
