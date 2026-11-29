@@ -161,6 +161,23 @@ public static class Vb
         value = (T)boxed;
     }
 
+    // The typed reads VB6 Get # does for built-in types: the same calls FileSystem.FileGet makes (an exact overload is
+    // chosen over the struct one above), so every Get # can be written Vb.FileGet.
+    public static void FileGet(int fileNumber, ref string value, long recordNumber = -1, bool stringIsFixedLength = false) =>
+        Microsoft.VisualBasic.FileSystem.FileGet(fileNumber, ref value, recordNumber, stringIsFixedLength);
+    public static void FileGet(int fileNumber, ref Array value, long recordNumber = -1, bool arrayIsDynamic = false, bool stringIsFixedLength = false) =>
+        Microsoft.VisualBasic.FileSystem.FileGet(fileNumber, ref value, recordNumber, arrayIsDynamic, stringIsFixedLength);
+    public static void FileGet(int fileNumber, ref short value, long recordNumber = -1) => Microsoft.VisualBasic.FileSystem.FileGet(fileNumber, ref value, recordNumber);
+    public static void FileGet(int fileNumber, ref int value, long recordNumber = -1) => Microsoft.VisualBasic.FileSystem.FileGet(fileNumber, ref value, recordNumber);
+    public static void FileGet(int fileNumber, ref long value, long recordNumber = -1) => Microsoft.VisualBasic.FileSystem.FileGet(fileNumber, ref value, recordNumber);
+    public static void FileGet(int fileNumber, ref byte value, long recordNumber = -1) => Microsoft.VisualBasic.FileSystem.FileGet(fileNumber, ref value, recordNumber);
+    public static void FileGet(int fileNumber, ref bool value, long recordNumber = -1) => Microsoft.VisualBasic.FileSystem.FileGet(fileNumber, ref value, recordNumber);
+    public static void FileGet(int fileNumber, ref char value, long recordNumber = -1) => Microsoft.VisualBasic.FileSystem.FileGet(fileNumber, ref value, recordNumber);
+    public static void FileGet(int fileNumber, ref float value, long recordNumber = -1) => Microsoft.VisualBasic.FileSystem.FileGet(fileNumber, ref value, recordNumber);
+    public static void FileGet(int fileNumber, ref double value, long recordNumber = -1) => Microsoft.VisualBasic.FileSystem.FileGet(fileNumber, ref value, recordNumber);
+    public static void FileGet(int fileNumber, ref decimal value, long recordNumber = -1) => Microsoft.VisualBasic.FileSystem.FileGet(fileNumber, ref value, recordNumber);
+    public static void FileGet(int fileNumber, ref DateTime value, long recordNumber = -1) => Microsoft.VisualBasic.FileSystem.FileGet(fileNumber, ref value, recordNumber);
+
     /// <summary>VB6 <c>SendKeys</c>: synthesised keystrokes have no meaning on a web page; the keys are recorded on
     /// <see cref="SentKeys"/> so a test can see what the routine sent.</summary>
     public static void SendKeys(string keys, bool wait = false) => SentKeys.Add(keys);

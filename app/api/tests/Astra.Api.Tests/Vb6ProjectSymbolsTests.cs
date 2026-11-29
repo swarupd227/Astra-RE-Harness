@@ -246,6 +246,20 @@ public class Vb6ProjectSymbolsTests
         Assert.Null(FaithfulParts.RemergeManifest(merged!, null));            // already merged: nothing to do
     }
 
+    [Fact]
+    public void A_VB6_record_read_always_goes_through_the_runtimes_typed_FileGet()
+    {
+        var vb6 = new FaithfulConversion.PackageFile("src/clsX.Part3.cs", "csharp",
+            "using Faithful.Vb6;\nnamespace Faithful.Vb6App;\npublic partial class clsX { void R() { FileSystem.FileGet(n, ref GxRec, id); Microsoft.VisualBasic.FileSystem.FileGet(n, ref s); } }\n", []);
+        var other = new FaithfulConversion.PackageFile("src/Unit.cs", "csharp",
+            "namespace Faithful.Delphi;\nclass U { void R() { FileSystem.FileGet(n, ref x); } }\n", []);
+        var r = FaithfulParts.Dedupe([vb6, other]);
+        Assert.Contains("Vb.FileGet(n, ref GxRec, id)", r[0].Content);
+        Assert.Contains("Vb.FileGet(n, ref s)", r[0].Content);
+        Assert.DoesNotContain("FileSystem.FileGet", r[0].Content);
+        Assert.Equal(other, r[1]);                        // not a VB6 file: untouched
+    }
+
     /// <summary>Re-merge a downloaded package with the current rules: set FAITHFUL_PACKAGE_DIR (and FAITHFUL_CLASS);
     /// every src/*.cs file is rewritten in place, so the folder can then be built.</summary>
     [Fact]

@@ -20,7 +20,7 @@ public static class FaithfulParts
     /// <param name="ownClass">The unit's own class: a stub file never declares it (another part writes the real members).</param>
     public static List<FaithfulConversion.PackageFile> Dedupe(IReadOnlyList<FaithfulConversion.PackageFile> files, string? ownClass = null)
     {
-        files = files.Select(f => DropForbiddenStubTypes(f, ownClass)).ToList();
+        files = files.Select(f => RewriteVb6Calls(DropForbiddenStubTypes(f, ownClass))).ToList();
         var seenMembers = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);   // type → member keys
         var typesWithAttributes = new HashSet<string>(StringComparer.Ordinal);
         var enums = new HashSet<string>(StringComparer.Ordinal);   // enums already declared (an enum cannot be partial)
@@ -238,6 +238,22 @@ public static class FaithfulParts
             changed = true;
         }
         return changed ? root.ToJsonString() : null;
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex FileGetCall =
+        new(@"(?<![\w.])(?:Microsoft\.VisualBasic\.)?FileSystem\.FileGet\(", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>
+    /// Calls in a VB6 conversion that have one right form the model does not always pick: <c>Get #</c> is
+    /// <c>Vb.FileGet</c> (the runtime's overloads take a struct record by <c>ref</c>, which
+    /// <c>FileSystem.FileGet</c> cannot). Only files that use the VB6 runtime are touched.
+    /// </summary>
+    private static FaithfulConversion.PackageFile RewriteVb6Calls(FaithfulConversion.PackageFile f)
+    {
+        if (!f.Path.StartsWith("src/", StringComparison.OrdinalIgnoreCase) || FaithfulConversion.IsReserved(f.Path)
+            || !f.Content.Contains("using Faithful.Vb6;", StringComparison.Ordinal)) return f;
+        var rewritten = FileGetCall.Replace(f.Content, "Vb.FileGet(");
+        return ReferenceEquals(rewritten, f.Content) || rewritten == f.Content ? f : f with { Content = rewritten };
     }
 
     private static IEnumerable<string> MemberNames(MemberDeclarationSyntax m) => m switch
