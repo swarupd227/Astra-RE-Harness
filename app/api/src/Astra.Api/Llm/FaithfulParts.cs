@@ -275,6 +275,11 @@ public static class FaithfulParts
                 .Where(c => c.Members.All(m => m is FieldDeclarationSyntax)
                             && c.Members.OfType<FieldDeclarationSyntax>().Any(fd => fd.Declaration.Variables.Any(v => v.Identifier.Text == c.Identifier.Text)))
                 .ToList();
+            // A name the code also uses on its own (a type in a signature, a value) is not a constants holder: left alone.
+            targets = targets.Where(c => !files.Any(other => !ReferenceEquals(other, f)
+                    && System.Text.RegularExpressions.Regex.IsMatch(other.Content,
+                        $@"(?<![\w.]){System.Text.RegularExpressions.Regex.Escape(c.Identifier.Text)}\b(?!\s*\.)")))
+                .ToList();
             if (targets.Count == 0) return f;
             var replaced = root.ReplaceNodes(targets, (o, _) =>
             {

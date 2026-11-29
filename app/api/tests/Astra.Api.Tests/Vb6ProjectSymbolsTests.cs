@@ -379,6 +379,15 @@ public class Vb6ProjectSymbolsTests
         Assert.Contains("const int pdPageSetup = 1", r[0].Content);
         Assert.Contains("V.PrintDialog(Globals.pdPageSetup)", r[1].Content);
         Assert.Contains("V.PrintDialog(Globals.pdPrinterSetup)", r[1].Content);
+
+        // The same shape used as a type elsewhere is a type: left alone.
+        var typed = new FaithfulConversion.PackageFile("src/Stubs/Units/Printer.cs", "csharp",
+            "namespace Faithful.Vb6App;\npublic static class ShowPageSetup { public const int ShowPageSetup = 1; }\n", []);
+        var user = new FaithfulConversion.PackageFile("src/ScheduleMod.Part3.cs", "csharp",
+            "using Faithful.Vb6;\nnamespace Faithful.Vb6App;\npublic static partial class ScheduleMod { static void R(ShowPageSetup p) { var x = ShowPageSetup.ShowPageSetup; } }\n", []);
+        var t = FaithfulParts.Dedupe([typed, user]);
+        Assert.Contains("class ShowPageSetup", t[0].Content);
+        Assert.Contains("ShowPageSetup.ShowPageSetup", t[1].Content);
     }
 
     /// <summary>Re-merge a downloaded package with the current rules: set FAITHFUL_PACKAGE_DIR (and FAITHFUL_CLASS);

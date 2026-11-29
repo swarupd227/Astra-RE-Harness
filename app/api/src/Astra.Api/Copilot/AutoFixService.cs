@@ -169,8 +169,24 @@ public sealed class AutoFixService
                 _bus.Publish(runId, "validation", "gates", "item", new { kind = "autofixRound", round, scaffoldId, score = result.Score, green = result.Green },
                     $"{(round == 0 ? "Starting point" : $"After round {round}")}: {result.Line}");
 
+                // The best version any earlier loop reached survives restarts: when it beats this starting point (a loop
+                // was cut before it could restore, or a merge rule made things worse), it is put back first.
+                if (round == 0 && await ReadPersistedBestAsync(blob, storage, scaffoldId.Value, ct) is { } earlier && earlier.Score > result.Score)
+                {
+                    _bus.Log(runId, "validation", "restoring",
+                        $"An earlier fix loop left a better version (score {earlier.Score} vs {result.Score}); restoring it before round 1.");
+                    await RestoreAsync(runId, sp, db, blob, scaffoldId.Value, (earlier.Score, 0, earlier.SnapshotUri), ct);
+                    result = await RunGatesAsync(runId, sp, scaffoldId.Value, equivalence, ct) with { MustCompare = compared };
+                    last = result;
+                    _bus.Publish(runId, "validation", "gates", "item", new { kind = "autofixRound", round, scaffoldId, score = result.Score, green = result.Green },
+                        $"Starting point (restored): {result.Line}");
+                }
+
                 if (best is null || result.Score > best.Value.Score)
+                {
                     best = (result.Score, round, await SnapshotAsync(db, blob, storage, scaffoldId.Value, runId, round, ct));
+                    await WritePersistedBestAsync(blob, storage, scaffoldId.Value, best.Value.Score, best.Value.SnapshotUri, ct);
+                }
 
                 if (result.Green)
                 {
@@ -284,6 +300,34 @@ public sealed class AutoFixService
         scaffold.PackageBlobUri = uri;
         await db.SaveChangesAsync(ct);
         _bus.Log(runId, "validation", "restoring", $"Restored the code from round {b.Round}.");
+    }
+
+    private sealed record PersistedBest(int Score, string SnapshotUri);
+
+    private static string BestObject(Guid scaffoldId) => $"{scaffoldId}/autofix/best.json";
+
+    private static async Task<PersistedBest?> ReadPersistedBestAsync(IBlobClient blob, StorageOptions storage, Guid scaffoldId, CancellationToken ct)
+    {
+        try
+        {
+            if (!await blob.ExistsAsync(storage.Buckets.Scaffolds, BestObject(scaffoldId), ct)) return null;
+            var json = await blob.GetTextAsync($"minio://{storage.Buckets.Scaffolds}/{BestObject(scaffoldId)}", ct);
+            return JsonSerializer.Deserialize<PersistedBest>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { return null; }
+    }
+
+    /// <summary>Records the best version a loop has seen when it beats the one recorded before (never lowers it).</summary>
+    private static async Task WritePersistedBestAsync(IBlobClient blob, StorageOptions storage, Guid scaffoldId, int score, string snapshotUri, CancellationToken ct)
+    {
+        try
+        {
+            if (await ReadPersistedBestAsync(blob, storage, scaffoldId, ct) is { } recorded && recorded.Score >= score) return;
+            await blob.PutTextAsync(storage.Buckets.Scaffolds, BestObject(scaffoldId),
+                JsonSerializer.Serialize(new PersistedBest(score, snapshotUri), new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+                "application/json", ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { /* the in-loop best still applies */ }
     }
 
     private async Task RemergeAsync(Guid runId, IServiceProvider sp, AppDbContext db, IBlobClient blob, Guid scaffoldId, CancellationToken ct)
