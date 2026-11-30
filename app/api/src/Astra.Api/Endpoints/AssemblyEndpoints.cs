@@ -124,7 +124,7 @@ public static class AssemblyEndpoints
                 return Results.BadRequest(new { error = new { code = "preview.unsupported_target", message = $"Only React + Python applications can be previewed; this one is {a.TargetStack}." } });
             if (a.PackageBlobUri is not { Length: > 0 })
                 return Results.BadRequest(new { error = new { code = "assembly.no_package", message = "This assembly has no stored application yet." } });
-            try { return Results.Accepted($"/api/v1/assemblies/{id}/preview", await previews.StartAssemblyAsync(id, ct)); }
+            try { return Results.Accepted($"/api/v1/assemblies/{id}/preview", await previews.StartAssemblyAsync(id, ct, a.PackageBlobUri)); }
             catch (InvalidOperationException ex) { return Results.Json(new { error = new { code = "preview.start_failed", message = ex.Message } }, statusCode: 409); }
         });
 

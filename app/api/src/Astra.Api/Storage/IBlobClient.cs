@@ -27,4 +27,11 @@ public interface IBlobClient
 
     /// <summary>True if the object already exists at the given bucket/name.</summary>
     Task<bool> ExistsAsync(string bucket, string objectName, CancellationToken ct = default);
+
+    /// <summary>
+    /// A read-only link to the blob that anything can GET until <paramref name="validFor"/> passes (a signed URL), for a
+    /// short-lived worker that cannot call this API (a preview container outside its IP allow-list); null when the store
+    /// cannot sign links, and the caller falls back.
+    /// </summary>
+    Task<string?> GetReadUrlAsync(string blobUri, TimeSpan validFor, CancellationToken ct = default) => Task.FromResult<string?>(null);
 }

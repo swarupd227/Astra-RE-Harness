@@ -41,10 +41,34 @@ public sealed class PreviewService
     private readonly PreviewOptions _o;
     private readonly IHttpClientFactory _http;
     private readonly ILogger<PreviewService> _log;
+    private readonly Storage.IBlobClient? _blob;
+    private readonly Storage.StorageOptions? _storage;
 
-    public PreviewService(Microsoft.Extensions.Options.IOptions<PreviewOptions> o, IHttpClientFactory http, ILogger<PreviewService> log)
+    public PreviewService(Microsoft.Extensions.Options.IOptions<PreviewOptions> o, IHttpClientFactory http, ILogger<PreviewService> log,
+        Storage.IBlobClient? blob = null, Storage.StorageOptions? storage = null)
     {
-        _o = o.Value; _http = http; _log = log;
+        _o = o.Value; _http = http; _log = log; _blob = blob; _storage = storage;
+    }
+
+    /// <summary>
+    /// Where the preview container fetches its package. When the store can sign links, the package is zipped into storage
+    /// and the container gets a read-only signed URL valid for the preview's life — so a preview works even when the API
+    /// only accepts its operators' IP addresses. Otherwise the API's own package.zip route, as before.
+    /// </summary>
+    private async Task<string> PackageUrlAsync(Guid key, string? manifestUri, string apiUrl, CancellationToken ct)
+    {
+        if (_blob is null || _storage is null || string.IsNullOrWhiteSpace(manifestUri)) return apiUrl;
+        try
+        {
+            var zip = PackageZip.Build(await _blob.GetTextAsync(manifestUri, ct));
+            var uri = await _blob.PutBytesAsync(_storage.Buckets.Scaffolds, $"previews/{key:N}.zip", zip, "application/zip", ct);
+            return await _blob.GetReadUrlAsync(uri, TimeSpan.FromMinutes(_o.TtlMinutes + 60), ct) ?? apiUrl;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _log.LogWarning(ex, "Preview {Key}: could not stage the package in storage; the container fetches it from the API", key);
+            return apiUrl;
+        }
     }
 
     public bool Enabled => _o.Enabled && !string.IsNullOrWhiteSpace(_o.SubscriptionId) && !string.IsNullOrWhiteSpace(_o.ResourceGroup)
@@ -95,17 +119,18 @@ public sealed class PreviewService
         return await ToInfoAsync(JsonNode.Parse(body)!, ct);
     }
 
-    public Task<PreviewInfo> StartAsync(Guid scaffoldId, CancellationToken ct) =>
-        StartPackageAsync(scaffoldId, $"{_o.PublicApiBase.TrimEnd('/')}/api/v1/scaffolds/{scaffoldId}/package.zip", "scaffoldId", ct);
+    public Task<PreviewInfo> StartAsync(Guid scaffoldId, CancellationToken ct, string? manifestUri = null) =>
+        StartPackageAsync(scaffoldId, manifestUri, $"{_o.PublicApiBase.TrimEnd('/')}/api/v1/scaffolds/{scaffoldId}/package.zip", "scaffoldId", ct);
 
     /// <summary>A preview of an assembled application (its package carries app.main, so the same runner serves it).</summary>
-    public Task<PreviewInfo> StartAssemblyAsync(Guid assemblyId, CancellationToken ct) =>
-        StartPackageAsync(assemblyId, $"{_o.PublicApiBase.TrimEnd('/')}/api/v1/assemblies/{assemblyId}/package.zip", "assemblyId", ct);
+    public Task<PreviewInfo> StartAssemblyAsync(Guid assemblyId, CancellationToken ct, string? manifestUri = null) =>
+        StartPackageAsync(assemblyId, manifestUri, $"{_o.PublicApiBase.TrimEnd('/')}/api/v1/assemblies/{assemblyId}/package.zip", "assemblyId", ct);
 
-    private async Task<PreviewInfo> StartPackageAsync(Guid scaffoldId, string packageUrl, string tagName, CancellationToken ct)
+    private async Task<PreviewInfo> StartPackageAsync(Guid scaffoldId, string? manifestUri, string apiUrl, string tagName, CancellationToken ct)
     {
         var existing = await GetAsync(scaffoldId, ct);
         if (existing is not null && existing.State != "FAILED") return existing;
+        var packageUrl = await PackageUrlAsync(scaffoldId, manifestUri, apiUrl, ct);
 
         var running = (await ListAsync(ct)).Count(a => a.State != "FAILED");
         if (running >= _o.MaxConcurrent)

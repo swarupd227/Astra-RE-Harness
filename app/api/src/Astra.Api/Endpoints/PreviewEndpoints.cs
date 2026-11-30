@@ -32,7 +32,7 @@ public static class PreviewEndpoints
                     $"Only React + Python packages can be previewed; this one is {scaffold.TargetPlatform}.");
             try
             {
-                return Results.Accepted($"/api/v1/scaffolds/{id}/preview", await svc.StartAsync(id, ct));
+                return Results.Accepted($"/api/v1/scaffolds/{id}/preview", await svc.StartAsync(id, ct, scaffold.PackageBlobUri));
             }
             catch (InvalidOperationException ex)
             {

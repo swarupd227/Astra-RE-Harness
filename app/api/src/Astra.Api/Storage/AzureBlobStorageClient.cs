@@ -117,6 +117,16 @@ public sealed class AzureBlobStorageClient : IBlobClient
         return response.Value;
     }
 
+    public Task<string?> GetReadUrlAsync(string blobUri, TimeSpan validFor, CancellationToken ct = default)
+    {
+        var (bucket, name) = ParseUri(blobUri);
+        var blob = _client.GetBlobContainerClient(bucket).GetBlobClient(name);
+        // Only a client holding the account key can sign; one on a managed identity cannot, and the caller falls back.
+        if (!blob.CanGenerateSasUri) return Task.FromResult<string?>(null);
+        var uri = blob.GenerateSasUri(Azure.Storage.Sas.BlobSasPermissions.Read, DateTimeOffset.UtcNow.Add(validFor));
+        return Task.FromResult<string?>(uri.ToString());
+    }
+
     private static (string Bucket, string Name) ParseUri(string blobUri)
     {
         const string prefix = "minio://";
