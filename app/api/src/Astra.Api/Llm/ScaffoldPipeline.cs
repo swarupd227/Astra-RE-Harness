@@ -32,6 +32,7 @@ public sealed class ScaffoldPipeline
     private readonly DevPersonaContext _persona;
     private readonly ILogger<ScaffoldPipeline> _logger;
     private readonly ArchetypeRegistry? _archetypes;
+    private readonly ProjectContextLoader? _projectContext;
 
     public ScaffoldPipeline(
         IScaffoldProvider provider,
@@ -41,9 +42,11 @@ public sealed class ScaffoldPipeline
         IAuditLogger audit,
         DevPersonaContext persona,
         ILogger<ScaffoldPipeline> logger,
-        ArchetypeRegistry? archetypes = null)
+        ArchetypeRegistry? archetypes = null,
+        ProjectContextLoader? projectContext = null)
     {
         _archetypes = archetypes;
+        _projectContext = projectContext;
         _provider = provider;
         _db = db;
         _blob = blob;
@@ -173,6 +176,39 @@ public sealed class ScaffoldPipeline
             ? await LoadWorkbookInputsAsync(spec.Subroutine, ct)
             : null;
 
+        // W4 — the project's module page and glossary as background (user turn only), and the pattern template: when
+        // the decision uses templates and the unit's pattern has an approved one for this stack, the package is made
+        // from it instead of the default pick. Both are recorded on the package (context_json, manifest notes).
+        var projectContext = UnitProjectContext.Empty;
+        TemplateChoice? template = null;
+        if (_projectContext is not null && spec.Subroutine?.SourceFile is { } sf)
+        {
+            var corpusId = await _db.SourceVersions.AsNoTracking().Where(v => v.Id == sf.SourceVersionId)
+                .Select(v => (Guid?)v.CorpusId).FirstOrDefaultAsync(ct);
+            if (corpusId is { } cid)
+            {
+                // A faithful conversion works on the whole unit; a canonical package on the routine's own lines.
+                var unitSource = unit is not null
+                    ? originalSourceText
+                    : ProjectContextRules.UnitSlice(originalSourceText, spec.Subroutine.LineStart, spec.Subroutine.LineEnd);
+                projectContext = await _projectContext.ForUnitAsync(_db, cid, sf.SourceVersionId, sf.RelativePath, unitSource, ct);
+                template = await _projectContext.ChooseTemplateAsync(_db, cid, spec.SubroutineId, spec.Subroutine.Name,
+                    targetStack, spec.Subroutine.SourceLanguage ?? "", ct);
+            }
+        }
+        var projectContextText = ProjectContextRules.Render(projectContext, unit is not null ? ProjectContextUse.Faithful : ProjectContextUse.Code);
+        var contextJson = ProjectContextRules.ToMetadata(projectContext, projectContextText, template);
+        var contextNote = ProjectContextRules.Note(contextJson);
+        if (template is { Applied: true } || !projectContext.IsEmpty)
+            yield return new("project_context_attached", new
+            {
+                modulePage = projectContext.ModuleDoc?.ModuleName,
+                glossaryTerms = projectContext.Glossary.Count,
+                template = template?.ArchetypeId,
+                templateReason = template?.Reason,
+                approxTokens = ProjectContextRules.ApproxTokens(projectContextText),
+            });
+
         var req = new ScaffoldRequest(
             spec.Id,
             spec.Subroutine?.Name ?? "",
@@ -191,7 +227,9 @@ public sealed class ScaffoldPipeline
             workbookInputsNote,
             unit is not null && string.Equals(spec.Subroutine?.SourceLanguage, "vb6", StringComparison.OrdinalIgnoreCase)
                 ? await LoadVb6SymbolsAsync(spec.Subroutine!, originalSourceText, ct)
-                : null);
+                : null,
+            projectContextText.Length == 0 ? null : projectContextText,
+            template is { Applied: true } && unit is null ? template.ArchetypeId : null);
 
         object? finalPayload = null;
         var providerReportedError = false;
@@ -350,6 +388,10 @@ public sealed class ScaffoldPipeline
             },
             generatedAt = DateTimeOffset.UtcNow,
             generatedBy = _persona.DisplayName,
+            // W4: what the package was generated with (module page, glossary, pattern template and why), and the
+            // same as one plain line for whoever opens the package.
+            context = JsonDocument.Parse(contextJson).RootElement,
+            notes = contextNote.Length == 0 ? Array.Empty<string>() : new[] { contextNote },
             files = JsonDocument.Parse(filesJson).RootElement,
         };
         var manifestText = JsonSerializer.Serialize(manifest);
@@ -376,6 +418,7 @@ public sealed class ScaffoldPipeline
                 TotalLines = totalLines,
                 TodoCount = todoCount,
                 GeneratedAt = now,
+                ContextJson = contextJson,
             };
             await _db.Scaffolds.AddAsync(scaffold, ct);
         }
@@ -389,6 +432,7 @@ public sealed class ScaffoldPipeline
             existing.TotalLines = totalLines;
             existing.TodoCount = todoCount;
             existing.GeneratedAt = now;
+            existing.ContextJson = contextJson;
             existing.GitBranch = null;
             existing.GitCommitHash = null;
             existing.GitCommitUrl = null;
@@ -413,6 +457,7 @@ public sealed class ScaffoldPipeline
                 fileCount, totalLines, todoCount,
                 inputTokens, outputTokens, latencyMs,
                 blobUri,
+                projectContext = JsonDocument.Parse(contextJson).RootElement,
             },
             ct: ct);
 
@@ -427,6 +472,8 @@ public sealed class ScaffoldPipeline
             inputTokens, outputTokens, latencyMs,
             costUsd = llmCall.CostUsd,
             packageBlobUri = blobUri,
+            template = template is { Applied: true } && unit is null ? template.ArchetypeId : null,
+            notes = contextNote,
         });
 
         _logger.LogInformation(

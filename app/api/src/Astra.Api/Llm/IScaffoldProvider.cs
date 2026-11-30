@@ -50,7 +50,12 @@ public sealed record ScaffoldRequest(
     string? WorkbookInputsNote = null,
     // For a faithful VB6 unit: the project names it uses that other units declare, and where (Vb6ProjectSymbols),
     // so another module's routine is stubbed as a member of that module, not as a class of its own.
-    string? ProjectSymbols = null);
+    string? ProjectSymbols = null,
+    // W4: the module page and glossary as background for the user turn (ProjectContextRules.Render; null = none),
+    // and the pattern template the package is generated from (ProjectContextRules.ChooseTemplate; null = the
+    // registry's usual pick, exactly as before).
+    string? ProjectContext = null,
+    string? ArchetypeId = null);
 
 public sealed record ScaffoldFile(
     string Path,

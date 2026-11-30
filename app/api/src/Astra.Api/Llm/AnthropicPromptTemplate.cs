@@ -35,7 +35,9 @@ public static class AnthropicPromptTemplate
             // Phase 7.0 — structured cross-routine context. Empty
             // string when no neighbourhood was supplied, so the
             // template's "## Neighbourhood" section collapses cleanly.
-            ["neighbourhood"] = RenderNeighbourhood(req.Neighbourhood),
+            // W4 — the project's module page and glossary follow it as background (not evidence). Every extract prompt
+            // places {{neighbourhood}} in its # User section, so this per-unit text never touches the cached system block.
+            ["neighbourhood"] = RenderNeighbourhood(req.Neighbourhood) + WithBreak(req.ProjectContext),
             // VBA in an Office document: the host workbook's view of the routine (empty otherwise).
             ["hostContext"] = req.HostContext ?? "",
             // Phase 15.2 — these placeholders existed in the Delphi/C++/VB6/
@@ -50,6 +52,9 @@ public static class AnthropicPromptTemplate
         });
         return new(rendered.System, rendered.User, rendered.PromptId, rendered.Version);
     }
+
+    private static string WithBreak(string? section) =>
+        string.IsNullOrWhiteSpace(section) ? "" : section.TrimEnd() + "\n\n";
 
     private static string MappingTableOrNote(PromptLibrary lib, string sourceSchema, string fileName) =>
         lib.TryReadAsset(sourceSchema, fileName)

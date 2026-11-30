@@ -423,6 +423,7 @@ public sealed class AppDbContext : DbContext
             b.Property(x => x.AssignedUserId).HasColumnName("assigned_user_id");
             b.Property(x => x.AssignedAt).HasColumnName("assigned_at");
             b.Property(x => x.AssignedBy).HasColumnName("assigned_by").HasMaxLength(160);
+            b.Property(x => x.ContextJson).HasColumnName("context_json").HasColumnType("jsonb");
 
             b.HasOne(x => x.Subroutine).WithMany()
              .HasForeignKey(x => x.SubroutineId).OnDelete(DeleteBehavior.Cascade);
@@ -507,6 +508,7 @@ public sealed class AppDbContext : DbContext
             b.Property(x => x.GitCommitUrl).HasColumnName("git_commit_url").HasMaxLength(1024);
             b.Property(x => x.GeneratedBy).HasColumnName("generated_by");
             b.Property(x => x.GeneratedAt).HasColumnName("generated_at");
+            b.Property(x => x.ContextJson).HasColumnName("context_json").HasColumnType("jsonb");
             b.HasOne(x => x.Spec).WithMany().HasForeignKey(x => x.SpecId).OnDelete(DeleteBehavior.Cascade);
             b.HasOne(x => x.LlmCall).WithMany().HasForeignKey(x => x.LlmCallId).OnDelete(DeleteBehavior.SetNull);
             // Phase 15.1 — a spec can be scaffolded onto several target

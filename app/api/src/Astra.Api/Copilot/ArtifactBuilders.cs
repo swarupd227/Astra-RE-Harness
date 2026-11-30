@@ -406,6 +406,8 @@ public static class ArtifactBuilders
         catch { /* manifest unreadable — card still renders counts */ }
 
         var routineName = scaffold.Spec?.Subroutine?.Name ?? "";
+        // W4: the pattern template and project background the package was generated with, as one plain line.
+        var contextNote = Llm.ProjectContextRules.Note(scaffold.ContextJson);
         var props = new
         {
             specId = scaffold.SpecId,
@@ -416,6 +418,7 @@ public static class ArtifactBuilders
             totalLines = scaffold.TotalLines,
             todoCount = scaffold.TodoCount,
             files,
+            contextNote,
         };
         var payload = new
         {
@@ -429,6 +432,7 @@ public static class ArtifactBuilders
             todoCount = scaffold.TodoCount,
             files = files.Take(30),
             gitCommitUrl = scaffold.GitCommitUrl,
+            contextNote,
         };
         return (ToolResult.Artifact("scaffoldTree", scaffold.Id.ToString(), props), payload);
     }

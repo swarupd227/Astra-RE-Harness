@@ -35,6 +35,7 @@ public sealed class ExtractionPipeline
     private readonly Evidence.EvidenceService? _evidence;
     private readonly Evidence.GraphService? _graph;
     private readonly Schemas.SpecSchemaProvider? _schemas;
+    private readonly ProjectContextLoader? _projectContext;
 
     /// <summary>
     /// May this routine's spec be drafted (again)? From PARSED or DRAFT, and from IN_REVIEW only when the spec there
@@ -61,9 +62,11 @@ public sealed class ExtractionPipeline
         ILogger<ExtractionPipeline> logger,
         Evidence.EvidenceService? evidence = null,
         Evidence.GraphService? graph = null,
-        Schemas.SpecSchemaProvider? schemas = null)
+        Schemas.SpecSchemaProvider? schemas = null,
+        ProjectContextLoader? projectContext = null)
     {
         _schemas = schemas;
+        _projectContext = projectContext;
         _provider = provider;
         _db = db;
         _blob = blob;
@@ -264,6 +267,24 @@ public sealed class ExtractionPipeline
             });
         }
 
+        // W4 — the project's module page for this file and the glossary terms this routine's own lines use, as
+        // background in the user turn. Not evidence: the prompt says so, citations stay line ranges of this source,
+        // and what was supplied is recorded on the spec (context_json).
+        var projectContext = _projectContext is null
+            ? UnitProjectContext.Empty
+            : await _projectContext.ForUnitAsync(_db, sub.SourceFile.SourceVersion.CorpusId, sub.SourceFile.SourceVersionId,
+                sub.SourceFile.RelativePath, ProjectContextRules.UnitSlice(sourceText, sub.LineStart, sub.LineEnd), ct);
+        var projectContextText = ProjectContextRules.Render(projectContext, ProjectContextUse.Spec);
+        var contextJson = ProjectContextRules.ToMetadata(projectContext, projectContextText);
+        if (!projectContext.IsEmpty)
+            yield return new("project_context_attached", new
+            {
+                modulePage = projectContext.ModuleDoc?.ModuleName,
+                modulePageState = projectContext.ModuleDoc?.State,
+                glossaryTerms = projectContext.Glossary.Count,
+                approxTokens = ProjectContextRules.ApproxTokens(projectContextText),
+            });
+
         // 3. Stream events from the provider, capturing the final payload
         var req = new ExtractionRequest(
             sub.Id,
@@ -279,7 +300,8 @@ public sealed class ExtractionPipeline
             ModelOverride: tuning?.ModelOverride,
             MaxOutputTokensOverride: tuning?.MaxOutputTokensOverride,
             BulkMode: tuning?.BulkMode ?? false,
-            HostContext: hostContext);
+            HostContext: hostContext,
+            ProjectContext: projectContextText.Length == 0 ? null : projectContextText);
 
         object? finalPayload = null;
         var providerEmittedError = false;
@@ -353,6 +375,22 @@ public sealed class ExtractionPipeline
         var specElement = SpecShape.Unwrap(JsonDocument.Parse(specJsonText).RootElement, schema);
         var reviewable = SpecShape.HasClaims(specElement, schema);
 
+        // The citation rule is unchanged by W4's background: a claim is cited only by lines of this source. A claim
+        // whose citations name no source lines (e.g. one leaning on the module page or glossary) is flagged for the
+        // reviewer, as an out-of-range citation is above.
+        if (reviewable)
+        {
+            var uncited = UncitedClaims(specElement, sub.SourceFile.LineCount);
+            if (uncited.Count > 0)
+                yield return new("warning", new
+                {
+                    code = "citation_missing",
+                    message = $"{uncited.Count} claim{(uncited.Count == 1 ? "" : "s")} cite{(uncited.Count == 1 ? "s" : "")} no lines of the source " +
+                              $"({string.Join(", ", uncited.Take(5))}{(uncited.Count > 5 ? ", …" : "")}). Background documentation is not evidence; review these claims against the source.",
+                    claims = uncited,
+                });
+        }
+
         var llmCall = new LlmCall
         {
             Id = Guid.NewGuid(),
@@ -410,6 +448,7 @@ public sealed class ExtractionPipeline
                 State = "DRAFT",
                 SpecJson = specDoc,
                 LlmCallId = llmCall.Id,
+                ContextJson = contextJson,
                 CreatedAt = now,
                 UpdatedAt = now,
             };
@@ -419,6 +458,7 @@ public sealed class ExtractionPipeline
         {
             existing.SpecJson = specDoc;
             existing.LlmCallId = llmCall.Id;
+            existing.ContextJson = contextJson;
             existing.State = "DRAFT";
             existing.SourceVersionId = sub.SourceFile.SourceVersionId;
             existing.UpdatedAt = now;
@@ -445,6 +485,8 @@ public sealed class ExtractionPipeline
                 cacheCreationTokens = payload.CacheCreationTokens,
                 llmCallId = llmCall.Id,
                 providerConfigVersion = _provider.Info.ConfigVersion,
+                // W4: which doc sections were supplied as background (the same record as specs.context_json).
+                projectContext = JsonDocument.Parse(contextJson).RootElement,
             },
             ct: ct);
 
@@ -487,6 +529,34 @@ public sealed class ExtractionPipeline
         var cacheCreate = el.TryGetProperty("cacheCreationInputTokens", out var cc) ? cc.GetInt32() : 0;
         var ms = el.TryGetProperty("latencyMs", out var l) ? l.GetInt64() : 0;
         return new FinalPayload(specJson, model, inTok, outTok, cacheRead, cacheCreate, ms);
+    }
+
+    /// <summary>
+    /// The claims of a spec (items of its top-level arrays that carry a <c>citations</c> field) that cite no lines of
+    /// the source: no citation, or none whose <c>lines</c> is a range inside 1..<paramref name="lineCount"/>. Paths
+    /// as <c>$.invariants[2]</c>. Pure; the pipeline reports them as a <c>citation_missing</c> warning.
+    /// </summary>
+    public static IReadOnlyList<string> UncitedClaims(JsonElement spec, int lineCount)
+    {
+        var result = new List<string>();
+        if (spec.ValueKind != JsonValueKind.Object) return result;
+        foreach (var section in spec.EnumerateObject())
+        {
+            if (section.Value.ValueKind != JsonValueKind.Array) continue;
+            var i = 0;
+            foreach (var item in section.Value.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("citations", out var cites))
+                {
+                    var cited = cites.ValueKind == JsonValueKind.Array && cites.EnumerateArray().Any(c =>
+                        c.ValueKind == JsonValueKind.Object && c.TryGetProperty("lines", out var l) && l.ValueKind == JsonValueKind.String
+                        && ParseRange(l.GetString()) is (true, var r) && r.start >= 1 && (lineCount <= 0 || r.end <= lineCount));
+                    if (!cited) result.Add($"$.{section.Name}[{i}]");
+                }
+                i++;
+            }
+        }
+        return result;
     }
 
     private static (bool ok, (int start, int end) range) ParseRange(string? lines)

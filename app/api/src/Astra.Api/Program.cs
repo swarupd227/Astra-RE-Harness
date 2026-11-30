@@ -220,6 +220,8 @@ builder.Services.AddSingleton<Astra.Api.Runs.RunEventBus>();
 builder.Services.AddMemoryCache();
 builder.Services.AddScoped<Astra.Api.Llm.NeighbourhoodBuilder>();
 builder.Services.AddScoped<ExtractionPipeline>();
+// W4: module page + glossary as background for spec and code prompts; pattern templates chosen for generation.
+builder.Services.AddSingleton<Astra.Api.Llm.ProjectContextLoader>();
 
 // Phase 7.1 — Cross-routine harmonisation pipeline. Loads every signed
 // spec in a corpus, sends to the LLM in one call, persists structured
@@ -1359,6 +1361,10 @@ using (var scope = app.Services.CreateScope())
                 revoked_by         varchar(160) NULL
             );
             CREATE INDEX IF NOT EXISTS "IX_workflow_override_grants_corpus_id" ON workflow_override_grants (corpus_id);
+            -- W4: which project context (module page, glossary terms, pattern template) a spec was drafted / a package
+            -- was generated with, so the prompt's inputs are auditable and the workflow can report coverage.
+            ALTER TABLE specs ADD COLUMN IF NOT EXISTS context_json jsonb NULL;
+            ALTER TABLE scaffolds ADD COLUMN IF NOT EXISTS context_json jsonb NULL;
             """);
 
         // Phase 14.0 — merge any already-approved (PRODUCTION) archetype

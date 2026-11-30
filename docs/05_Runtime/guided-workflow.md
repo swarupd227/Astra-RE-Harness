@@ -4,7 +4,9 @@
 template approval gate, deferring code units, and switched the guard on — per project, with an audited Admin override.
 W3 runs the waves in order (the next wave unlocks only when the current one passes Verify), limits the waves to the
 decision's scope, adds equivalence review records and the Admin's standing override, and has the programme agent narrate
-every workflow change into the project's thread with the next step as a chip.*
+every workflow change into the project's thread with the next step as a chip. W4 puts what Understand and Plan produced
+to work: the module page and the glossary go into the spec and code prompts as background, approved pattern templates
+are picked automatically for code generation, and Specify / Build report how much of the wave used them.*
 
 A project moves through eight phases; waves of the approved migration plan loop through 4–6, and the next wave opens
 only once the previous one has passed Verify.
@@ -256,9 +258,69 @@ The workflow card / stepper show the current wave and its unlock status (`projec
 active grants, and, in the full view, each wave's locked / unlocked state (`project-workflow-wave-unlocked`,
 `project-workflow-wave-locked`). The model payload of `get_workflow` carries `activeGrants`, `outOfScope` and `wave`.
 
+## Project context in the prompts (W4)
+
+Before W4, the module docs, glossary, pattern clusters and templates were generated and then ignored by spec drafting
+and code generation. Now (`Llm/ProjectContext.cs` — pure rules; `Llm/ProjectContextLoader.cs` — reads the rows):
+
+**What goes in.** For each code unit, its **module page** (doc section kind `module` written for the unit's file — matched
+by `payload.filePath`, else by module name = file name; rejected and superseded pages never count; the unit's own source
+version first, then signed before draft, then the newest), with diagrams removed and cut at a line boundary at about
+**2,000 tokens**; and the **glossary entries whose term the unit's own lines use** (whole word or phrase, any case, an
+underscore counts as a boundary so `POL` is found in `POL_NO`; one entry per term, signed first; the most used first; at
+most 40 terms and about **1,000 tokens**). Glossary terms are matched against the routine's lines (`line_start..line_end`)
+for a spec or a canonical package, and against the whole unit for a faithful 1:1 conversion. When neither exists, nothing
+is added and the prompt reads exactly as before.
+
+**Where it goes.** One section, `## Project background (module page and glossary — background, not evidence)`, in the
+**user turn**: for a spec after the neighbourhood (`{{neighbourhood}}`, which every extract prompt places in its `# User`
+section) and before the source; for code after the archetype path's other notes (and in the in-place and faithful
+paths' user turns). The cached system block is untouched — tests assert the system text is identical with and without
+the section for the PHP, Fortran, COBOL and Office-VBA extract prompts and the Java Spring scaffold prompt.
+
+**Background, not evidence.** The section says so in the prompt. For a spec: every claim must still cite lines of the
+source file, a citation never names the background, and something only the background supports is left out or asked as
+an open question. For code: the signed spec stays the ground truth for behaviour; the glossary is used for naming
+(`POL_NO` → `policyNumber` when the glossary says POL = policy) where the spec does not name a thing itself. A faithful
+conversion keeps every source name; the background only helps comments. The citation rule itself is unchanged — claims
+cite line ranges of the unit's source — and extraction now also flags, as a `citation_missing` warning beside the
+existing `citation_unresolved` one, any claim whose citations name no line range inside the file (e.g. one that leans
+on the module page). Like the out-of-range warning, it does not block the draft; the SME reviews it.
+
+**What is recorded.** `specs.context_json` and `scaffolds.context_json` (additive SQL, mirrored in `AppDbContext`), the
+`spec.extracted` / `scaffold.generated` audit rows (`projectContext`) and the package manifest (`context`, `notes`) carry
+`{v, approxTokens, moduleDoc: {sectionId, moduleName, filePath, state, sourceVersionId, updatedAt, chars, truncated},
+glossary: {entries: [{sectionId, term, state, sourceVersionId, updatedAt, occurrences}], usedInSource, truncated},
+template?: {applied, archetypeId, proposalId, clusterId, clusterLabel, reason}}`. The extraction stream and the scaffold
+stream emit `project_context_attached` when something was added.
+
+**Pattern templates.** When the project's active decision says `useTemplates`, code generation (canonical mode) looks
+for the unit's pattern: the latest successful pattern run's cluster that has the unit as a member (or, after a
+re-ingest gave the unit a new id, an approved template whose `matches` name it). A proposal counts for a cluster by id or
+by the archetype id the cluster suggested (the Plan gate's rule). If that pattern has a **PRODUCTION** proposal for the
+same target stack and source language, the package is generated from that archetype (`ScaffoldRequest.ArchetypeId`;
+`ArchetypeRegistry.PickFor` — registered live from its proposal row if the registry does not hold it yet) instead of the
+default pick. Otherwise generation picks the archetype exactly as before. Either way the reason is recorded ("Pattern
+template `crud-save` (approved) was used: the decision uses pattern templates and `save_pol` belongs to the pattern
+“CRUD save”." / "… has a template that is not approved yet (verified), so the default archetype was used.") and shown as
+the package's note: in `GET /scaffolds/{id}` and `/specs/{id}/scaffold` (`context`, `notes`), and on the scaffold card
+(`scaffold-context-note`). The mock providers accept the background and ignore it; the mock scaffold provider honours the
+template, so the loop is visible offline.
+
+**Coverage in the workflow (report only).** The loader reads each unit's latest spec and package `context_json`;
+`workflow.contextCoverage` = `{specs, specsWithModuleDoc, specsWithGlossary, built, builtWithModuleDoc,
+builtWithGlossary, builtWithTemplate}` for the current wave (or the units worked outside a plan). The Specify gate shows
+"Specs drafted with the module docs and glossary" (e.g. "2 of 4 specs drafted with the module page · 2 with glossary
+terms") and the Build gate "Code generated with the module docs, glossary and pattern templates" (… "· 1 from an approved
+pattern template", or "pattern templates not used by the decision"). Both are `Required: false`: they never gate, and
+specs drafted before W4 simply count as without.
+
+**Cost.** Only the user turn grows. At the caps the section is at most about 3,000 tokens per call; a typical PHP unit
+gets a module page of 500–1,500 tokens and 5–20 glossary terms (100–400 tokens). At Sonnet input prices ($3 per million)
+that is about $0.002–$0.009 per call, i.e. roughly $1–$3 for a 159-unit project's specs plus packages, against the ~$35 run.
+
 ## Left for later steps
 
-- W4: module docs, glossary and pattern templates into the spec and code prompts.
 - W5: requirements → acceptance tests in assembly; equivalence with DB fixtures as a first-class part of the Verify
   gate (W3's review records are unit-level and wave-level only: no per-difference review, no module-level verify).
 - W6: the generated closing report and evidence pack that let Close complete.

@@ -28,6 +28,12 @@ public sealed class Scaffold
     public string? GitCommitHash { get; set; }
     public string? GitCommitUrl { get; set; }
 
+    /// <summary>
+    /// W4: the project context the package was generated with — module page, glossary entries and the pattern
+    /// template (archetype) with the reason it was or was not chosen. Null for packages generated before W4.
+    /// </summary>
+    public string? ContextJson { get; set; }
+
     public Guid? GeneratedBy { get; set; }
     public DateTimeOffset GeneratedAt { get; set; }
 

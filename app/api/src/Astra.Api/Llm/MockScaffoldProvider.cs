@@ -41,7 +41,8 @@ public sealed class MockScaffoldProvider : IScaffoldProvider
         await Task.Delay(220, ct);
 
         // ── Pick the archetype keyed by target stack + subroutine name ──
-        var archetype = _archetypes.PickForSubroutine(request.TargetPlatform, request.SubroutineName, request.SourceSchema)
+        // W4: a pattern template chosen by the pipeline wins; the background text (ProjectContext) is accepted and ignored.
+        var archetype = _archetypes.PickFor(request.TargetPlatform, request.SubroutineName, request.SourceSchema, request.ArchetypeId)
             ?? throw new InvalidOperationException(
                 $"No archetype compatible with source schema '{request.SourceSchema}' is registered for target stack '{request.TargetPlatform}'. " +
                 $"Check Llm/Archetypes/{request.TargetPlatform}/.");

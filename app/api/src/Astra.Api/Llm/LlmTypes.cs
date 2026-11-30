@@ -50,7 +50,11 @@ public sealed record ExtractionRequest(
     bool BulkMode = false,
     // VBA from an Office document: what the host workbook says about the routine (named
     // cells, sheets, what starts it, its form). Rendered as the prompt's {{hostContext}}.
-    string? HostContext = null);
+    string? HostContext = null,
+    // W4: the project's module page and the glossary terms this routine uses, rendered as background
+    // (ProjectContextRules.Render). Goes into the USER turn after the neighbourhood, never the cached system block;
+    // empty/null renders nothing.
+    string? ProjectContext = null);
 
 public sealed record ExtractionResult(
     string SpecJson,

@@ -44,6 +44,12 @@ export function ScaffoldTreeCard({ artifact, size }: ArtifactRenderProps) {
         </div>
       </div>
 
+      {str(p.contextNote) && (
+        <p className="text-caption text-ink-secondary" data-testid="scaffold-context-note">
+          {str(p.contextNote)}
+        </p>
+      )}
+
       {list.length === 0 ? (
         <p className="text-caption text-ink-tertiary">No files listed.</p>
       ) : (

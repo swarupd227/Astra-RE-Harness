@@ -17,7 +17,31 @@ public sealed record WorkflowUnit(
     string? Compile = null,
     string? TestPack = null,
     string? Equivalence = null,
-    string? EquivalenceReview = null);
+    string? EquivalenceReview = null,
+    UnitContextUse? SpecContext = null,
+    UnitContextUse? BuildContext = null);
+
+/// <summary>
+/// W4: what project context the unit's latest spec was drafted with / its latest package was generated with — read from
+/// <c>specs.context_json</c> / <c>scaffolds.context_json</c>. Null = recorded before W4 (or nothing recorded).
+/// </summary>
+public sealed record UnitContextUse(bool ModuleDoc, bool Glossary, bool Template = false)
+{
+    public static UnitContextUse? From(string? contextJson)
+    {
+        if (string.IsNullOrWhiteSpace(contextJson)) return null;
+        var (m, g, t) = Llm.ProjectContextRules.ReadUse(contextJson);
+        return new UnitContextUse(m, g, t);
+    }
+}
+
+/// <summary>
+/// W4: how many units of the current scope (wave) were drafted / generated with the module page, glossary terms and a
+/// pattern template. Reported on the Specify and Build gates; never gating.
+/// </summary>
+public sealed record WorkflowContextCoverage(
+    int Specs, int SpecsWithModuleDoc, int SpecsWithGlossary,
+    int Built, int BuiltWithModuleDoc, int BuiltWithGlossary, int BuiltWithTemplate);
 
 public sealed record WorkflowWave(Guid Id, int Number, string Name, IReadOnlyList<Guid> UnitIds);
 
@@ -225,7 +249,8 @@ public sealed record ProjectWorkflow(
     bool EnforceProject = false,
     IReadOnlyList<WorkflowGrant>? ActiveGrants = null,
     int OutOfScopeCount = 0,
-    WorkflowWaveProgress? Wave = null);
+    WorkflowWaveProgress? Wave = null,
+    WorkflowContextCoverage? ContextCoverage = null);
 
 /// <summary>Project setting: <c>{"workflow": {"passThresholdPercent": 90, "enforce": true}}</c>.</summary>
 public sealed record WorkflowSettings
@@ -314,14 +339,15 @@ public static class ProjectWorkflowDeriver
             scopeUnits = worked;
         }
 
+        var coverage = ContextCoverage(scopeUnits, unitsById);
         var phases = new List<(WorkflowGate Gate, bool HasData, WorkflowNextAction? Action)>
         {
             IntakePhase(s),
             UnderstandPhase(s),
             AssessPhase(s),
             PlanPhase(s),
-            SpecifyPhase(s, scope, scopeUnits, unitsById),
-            BuildPhase(s, scope, scopeUnits, unitsById, threshold),
+            WithCheck(SpecifyPhase(s, scope, scopeUnits, unitsById), SpecContextCheck(coverage)),
+            WithCheck(BuildPhase(s, scope, scopeUnits, unitsById, threshold), BuildContextCheck(coverage, s.Decision)),
             VerifyPhase(s, scope, scopeUnits, unitsById, threshold),
             ClosePhase(s, scope, approved, waveStatuses),
         };
@@ -385,8 +411,44 @@ public static class ProjectWorkflowDeriver
             s.CorpusId, s.CorpusName, current, cur.Key, cur.Title, cur.State, cur.Gate.Text, scope,
             reasons.Count > 0, reasons, threshold, s.Enforce, result, waveStatuses, next, summary,
             s.Decision, s.OverrideCount, s.Deferred.Count, s.EnforceGlobal, s.EnforceProject,
-            s.Grants, OutOfScopeCount(s), WaveProgress(currentWave, approved, waveStatuses, unitsById, result));
+            s.Grants, OutOfScopeCount(s), WaveProgress(currentWave, approved, waveStatuses, unitsById, result), coverage);
     }
+
+    // ── W4: context coverage (reported, never gating) ───────────────────
+
+    /// <summary>The Specify / Build gates' "context used" checks' label prefixes.</summary>
+    public const string SpecContextLabel = "Specs drafted with the module docs and glossary";
+    public const string BuildContextLabel = "Code generated with the module docs, glossary and pattern templates";
+
+    /// <summary>How many units in scope were drafted / generated with each kind of project context.</summary>
+    public static WorkflowContextCoverage ContextCoverage(IReadOnlyList<Guid> units, IReadOnlyDictionary<Guid, WorkflowUnit> byId)
+    {
+        var list = units.Distinct().Where(byId.ContainsKey).Select(id => byId[id]).ToList();
+        var specs = list.Where(u => u.SpecState is not null).ToList();
+        var built = list.Where(u => u.HasCode).ToList();
+        return new WorkflowContextCoverage(
+            specs.Count, specs.Count(u => u.SpecContext?.ModuleDoc == true), specs.Count(u => u.SpecContext?.Glossary == true),
+            built.Count, built.Count(u => u.BuildContext?.ModuleDoc == true), built.Count(u => u.BuildContext?.Glossary == true),
+            built.Count(u => u.BuildContext?.Template == true));
+    }
+
+    private static GateCheck SpecContextCheck(WorkflowContextCoverage c) =>
+        new(SpecContextLabel, c.Specs > 0 && c.SpecsWithModuleDoc == c.Specs && c.SpecsWithGlossary == c.Specs,
+            c.Specs == 0 ? "no specs in scope yet"
+            : $"{c.SpecsWithModuleDoc} of {Count(c.Specs, "spec")} drafted with the module page · {c.SpecsWithGlossary} with glossary terms (background only; claims cite the source)",
+            Required: false);
+
+    private static GateCheck BuildContextCheck(WorkflowContextCoverage c, WorkflowDecision? decision) =>
+        new(BuildContextLabel, c.Built > 0 && c.BuiltWithModuleDoc == c.Built && c.BuiltWithGlossary == c.Built,
+            c.Built == 0 ? "no code generated in scope yet"
+            : $"{c.BuiltWithModuleDoc} of {Count(c.Built, "package")} generated with the module page · {c.BuiltWithGlossary} with glossary terms · "
+              + (decision is { UseTemplates: true }
+                  ? $"{c.BuiltWithTemplate} from an approved pattern template"
+                  : "pattern templates not used by the decision"),
+            Required: false);
+
+    private static (WorkflowGate, bool, WorkflowNextAction?) WithCheck((WorkflowGate Gate, bool HasData, WorkflowNextAction? Action) phase, GateCheck check) =>
+        (phase.Gate with { Checks = phase.Gate.Checks.Append(check).ToList() }, phase.HasData, phase.Action);
 
     /// <summary>
     /// The plan as the workflow uses it (W3): each wave without the code units outside the decision's scope

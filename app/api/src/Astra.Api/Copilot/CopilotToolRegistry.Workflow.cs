@@ -381,6 +381,7 @@ public sealed partial class CopilotToolRegistry
         activeGrants = (wf.ActiveGrants ?? Array.Empty<WorkflowGrant>()).Select(g => new { g.Id, covers = WorkflowGrants.Describe(g.Action), g.Reason, g.GrantedBy, g.ExpiresAt }),
         outOfScope = wf.OutOfScopeCount,
         wave = wf.Wave is { } w ? new { w.Number, of = w.Of, w.Status, w.EquivalenceUnreviewed, w.EquivalenceMustFix, w.EquivalenceAccepted, w.UnreviewedUnits, w.MustFixUnits, w.Unlock } : null,
+        contextCoverage = wf.ContextCoverage,
         phases = wf.Phases.Select(p => new
         {
             p.Number,

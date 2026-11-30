@@ -69,6 +69,56 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
         return targetStack;
     }
 
+    /// <summary>
+    /// The (system, user) pair of a canonical (archetype) generation. Everything per unit — the reference files, the
+    /// signed spec, a repair's findings, workbook data, the call tree, the language mapping and W4's project background
+    /// (module page, glossary) — goes into the user turn; the system block is the prompt's system text plus the
+    /// target's coding standards, the same for every unit of a stack, so its cache holds.
+    /// </summary>
+    public static (string System, string User) BuildArchetypePrompt(
+        PromptLibrary prompts, PromptLibrary.LoadedPrompt loaded, ScaffoldRequest request, ArchetypeRegistry.LoadedArchetype archetype)
+    {
+        var family = ScaffoldPromptFamily(request.TargetPlatform);
+        var referenceFilesJson = JsonSerializer.Serialize(
+            archetype.Files.Select(f => new { path = f.Path, language = f.Language, content = f.Content }),
+            JsonOpts);
+
+        var rendered = prompts.Render(loaded, new Dictionary<string, string?>
+        {
+            ["subroutineName"] = request.SubroutineName,
+            ["sourcePath"] = request.SourcePath,
+            ["archetypeId"] = archetype.Manifest.Id,
+            ["archetypeDescription"] = archetype.Manifest.Description,
+            ["referenceFilesJson"] = referenceFilesJson,
+            ["signedSpecJson"] = request.SignedSpecJson,
+        });
+
+        // A regeneration after a failed gate carries the gate's findings; the
+        // system block (and its cache) stay exactly as they are.
+        var userPrompt = string.IsNullOrWhiteSpace(request.RepairHint)
+            ? rendered.User
+            : rendered.User + "\n\n## Previous attempt — fix these before anything else\n\n" + request.RepairHint.Trim() +
+              "\n\nReturn the complete corrected package in the same JSON shape; every file, not only the changed ones.";
+        // Real values from the workbook's lookup sheets: described here, supplied as files by the pipeline.
+        if (!string.IsNullOrWhiteSpace(request.DataTablesNote))
+            userPrompt += "\n\n## Data from the workbook\n\n" + request.DataTablesNote.Trim();
+        if (!string.IsNullOrWhiteSpace(request.WorkbookInputsNote))
+            userPrompt += "\n\n## The workbook's inputs as the user left them\n\n" + request.WorkbookInputsNote.Trim();
+        if (!string.IsNullOrWhiteSpace(request.CallTreeSourceNote))
+            userPrompt += "\n\n## Source of this routine and the routines it calls\n\n" + request.CallTreeSourceNote.Trim();
+        // How the source language's constructs map onto this target (Prompts/<source>/scaffold-mapping.<family>.md):
+        // data beside the shared scaffold prompt, so each language adds its mapping without a prompt of its own.
+        if (ScaffoldMappingNote(prompts, request.SourceSchema, family) is { } mapping)
+            userPrompt += $"\n\n## How {request.SourceSchema} maps onto {family}\n\n" + mapping.Trim();
+        userPrompt = WithProjectContext(userPrompt, request.ProjectContext);
+
+        return (CodingStandards.AppendTo(rendered.System, CodingStandards.SectionFor(request.TargetPlatform, prompts)), userPrompt);
+    }
+
+    /// <summary>W4: the project background appended to a user turn (nothing when there is none).</summary>
+    public static string WithProjectContext(string userPrompt, string? projectContext) =>
+        string.IsNullOrWhiteSpace(projectContext) ? userPrompt : userPrompt + "\n\n" + projectContext.Trim();
+
     public ProviderInfo Info => new(
         Name: "anthropic",
         Model: _opts.Model,
@@ -83,7 +133,7 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
         // own file instead of substituting an unrelated archetype. Every
         // other schema keeps the existing archetype-based path untouched.
         if (UsesInPlace(_schemas.GetById(request.SourceSchema),
-                _archetypes.PickForSubroutine(request.TargetPlatform, request.SubroutineName, request.SourceSchema)))
+                _archetypes.PickFor(request.TargetPlatform, request.SubroutineName, request.SourceSchema, request.ArchetypeId)))
         {
             await foreach (var evt in GenerateInPlaceAsync(request, ct))
                 yield return evt;
@@ -103,7 +153,7 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
 
         yield return Stage("priming", 1, "Loading matched archetype");
 
-        var archetype = _archetypes.PickForSubroutine(request.TargetPlatform, request.SubroutineName, request.SourceSchema)
+        var archetype = _archetypes.PickFor(request.TargetPlatform, request.SubroutineName, request.SourceSchema, request.ArchetypeId)
             ?? throw new InvalidOperationException(
                 $"No archetype compatible with source schema '{request.SourceSchema}' is registered for target stack '{request.TargetPlatform}'. " +
                 $"Check Llm/Archetypes/{request.TargetPlatform}/.");
@@ -133,44 +183,14 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
             ?? throw new InvalidOperationException(
                 $"No scaffold-generate prompt registered (common/{request.TargetPlatform}/scaffold-generate, nor common/{family}).");
 
-        var referenceFilesJson = JsonSerializer.Serialize(
-            archetype.Files.Select(f => new { path = f.Path, language = f.Language, content = f.Content }),
-            JsonOpts);
-
-        var rendered = _prompts.Render(loaded, new Dictionary<string, string?>
-        {
-            ["subroutineName"] = request.SubroutineName,
-            ["sourcePath"] = request.SourcePath,
-            ["archetypeId"] = archetype.Manifest.Id,
-            ["archetypeDescription"] = archetype.Manifest.Description,
-            ["referenceFilesJson"] = referenceFilesJson,
-            ["signedSpecJson"] = request.SignedSpecJson,
-        });
-
-        // A regeneration after a failed gate carries the gate's findings; the
-        // system block (and its cache) stay exactly as they are.
-        var userPrompt = string.IsNullOrWhiteSpace(request.RepairHint)
-            ? rendered.User
-            : rendered.User + "\n\n## Previous attempt — fix these before anything else\n\n" + request.RepairHint.Trim() +
-              "\n\nReturn the complete corrected package in the same JSON shape; every file, not only the changed ones.";
-        // Real values from the workbook's lookup sheets: described here, supplied as files by the pipeline.
-        if (!string.IsNullOrWhiteSpace(request.DataTablesNote))
-            userPrompt += "\n\n## Data from the workbook\n\n" + request.DataTablesNote.Trim();
-        if (!string.IsNullOrWhiteSpace(request.WorkbookInputsNote))
-            userPrompt += "\n\n## The workbook's inputs as the user left them\n\n" + request.WorkbookInputsNote.Trim();
-        if (!string.IsNullOrWhiteSpace(request.CallTreeSourceNote))
-            userPrompt += "\n\n## Source of this routine and the routines it calls\n\n" + request.CallTreeSourceNote.Trim();
-        // How the source language's constructs map onto this target (Prompts/<source>/scaffold-mapping.<family>.md):
-        // data beside the shared scaffold prompt, so each language adds its mapping without a prompt of its own.
-        if (ScaffoldMappingNote(_prompts, request.SourceSchema, family) is { } mapping)
-            userPrompt += $"\n\n## How {request.SourceSchema} maps onto {family}\n\n" + mapping.Trim();
+        var (systemPrompt, userPrompt) = BuildArchetypePrompt(_prompts, loaded, request, archetype);
 
         string? rawJson = null;
         int inputTokens = 0, outputTokens = 0;
         string? transportError = null;
         try
         {
-            (rawJson, inputTokens, outputTokens) = await CallAnthropicAsync(CodingStandards.AppendTo(rendered.System, CodingStandards.SectionFor(request.TargetPlatform, _prompts)), userPrompt, ct);
+            (rawJson, inputTokens, outputTokens) = await CallAnthropicAsync(systemPrompt, userPrompt, ct);
         }
         catch (Exception ex)
         {
@@ -319,7 +339,7 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
         string? transportError = null;
         try
         {
-            (rawJson, inputTokens, outputTokens) = await CallAnthropicAsync(CodingStandards.AppendTo(rendered.System, CodingStandards.SectionFor(request.TargetPlatform, _prompts)), rendered.User, ct);
+            (rawJson, inputTokens, outputTokens) = await CallAnthropicAsync(CodingStandards.AppendTo(rendered.System, CodingStandards.SectionFor(request.TargetPlatform, _prompts)), WithProjectContext(rendered.User, request.ProjectContext), ct);
         }
         catch (Exception ex)
         {
@@ -549,7 +569,7 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
             yield break;
         }
 
-        var archetype = _archetypes.PickForSubroutine(request.TargetPlatform, request.SubroutineName, request.SourceSchema)
+        var archetype = _archetypes.PickFor(request.TargetPlatform, request.SubroutineName, request.SourceSchema, request.ArchetypeId)
             ?? throw new InvalidOperationException(
                 $"No archetype compatible with source schema '{request.SourceSchema}' is registered for target stack '{request.TargetPlatform}'. " +
                 $"Check Llm/Archetypes/{request.TargetPlatform}/.");
@@ -602,7 +622,7 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
             }
 
             var rendered =_prompts.Render(loaded, FaithfulConversion.PromptVariablesFor(request, unit, exemplar, provenance, mappingTable, part));
-            var userPrompt = rendered.User;
+            var userPrompt = WithProjectContext(rendered.User, request.ProjectContext);
             if (part.Number > 1)
                 userPrompt += FaithfulConversion.EarlierPartsSection(FaithfulParts.Dedupe(FaithfulConversion.MergeParts(written), unit.ClassName), parts[0].MainFile);
             // When every error of this part sits in a few routines, only those are rewritten and spliced back in, so a

@@ -157,6 +157,14 @@ public sealed class ArchetypeRegistry
             ?? candidates.FirstOrDefault();
     }
 
+    /// <summary>
+    /// W4 — the archetype a package is generated from: the pattern template named by <paramref name="preferredId"/>
+    /// when one is given and registered for the stack, else <see cref="PickForSubroutine"/> exactly as before.
+    /// </summary>
+    public LoadedArchetype? PickFor(string targetStack, string subroutineName, string? sourceSchema, string? preferredId) =>
+        (string.IsNullOrWhiteSpace(preferredId) ? null : Get(targetStack, preferredId))
+        ?? PickForSubroutine(targetStack, subroutineName, sourceSchema);
+
     private static bool IsProduction(LoadedArchetype archetype) =>
         (archetype.Manifest.Status ?? "").StartsWith("production", StringComparison.OrdinalIgnoreCase);
 

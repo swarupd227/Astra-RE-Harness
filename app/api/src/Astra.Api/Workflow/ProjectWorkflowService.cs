@@ -50,13 +50,14 @@ public sealed class ProjectWorkflowService
         // Latest spec per unit → latest generated package per spec → latest result per gate (as the flow board reads them).
         var specs = subIds.Count == 0 ? new() : await db.Specs.AsNoTracking()
             .Where(sp => subIds.Contains(sp.SubroutineId))
-            .Select(sp => new { sp.Id, sp.SubroutineId, sp.State, sp.UpdatedAt }).ToListAsync(ct);
+            .Select(sp => new { sp.Id, sp.SubroutineId, sp.State, sp.UpdatedAt, sp.ContextJson }).ToListAsync(ct);
         var latestSpec = specs.GroupBy(sp => sp.SubroutineId).ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.UpdatedAt).First());
         var specIds = latestSpec.Values.Select(sp => sp.Id).ToList();
         var scaffolds = specIds.Count == 0 ? new() : await db.Scaffolds.AsNoTracking()
             .Where(sc => specIds.Contains(sc.SpecId))
-            .Select(sc => new { sc.Id, sc.SpecId, sc.GeneratedAt }).ToListAsync(ct);
+            .Select(sc => new { sc.Id, sc.SpecId, sc.GeneratedAt, sc.ContextJson }).ToListAsync(ct);
         var latestScaffold = scaffolds.GroupBy(sc => sc.SpecId).ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.GeneratedAt).First().Id);
+        var scaffoldContext = scaffolds.ToDictionary(sc => sc.Id, sc => sc.ContextJson);
         var scaffoldIds = latestScaffold.Values.ToList();
         var runs = scaffoldIds.Count == 0 ? new() : await db.ValidationRuns.AsNoTracking()
             .Where(r => scaffoldIds.Contains(r.ScaffoldId) && Stages.Contains(r.Stage))
@@ -82,7 +83,10 @@ public sealed class ProjectWorkflowService
                 && reviewOf.TryGetValue((sp.SubroutineId, eq.Id), out var verdict))
                 review = verdict;
             return new WorkflowUnit(sp.SubroutineId, nameById.GetValueOrDefault(sp.SubroutineId, ""), sp.State, scaffold is not null,
-                Gate("COMPILE"), Gate("TEST_PACK"), Gate("EQUIVALENCE"), review);
+                Gate("COMPILE"), Gate("TEST_PACK"), Gate("EQUIVALENCE"), review,
+                // W4: what project context the spec / the package was made with (reported, not gating).
+                UnitContextUse.From(sp.ContextJson),
+                scaffold is { } scx ? UnitContextUse.From(scaffoldContext.GetValueOrDefault(scx)) : null);
         }).ToList();
 
         var patternRun = await db.PatternAnalysisRuns.AsNoTracking()

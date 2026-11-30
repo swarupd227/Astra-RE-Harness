@@ -15,6 +15,14 @@ public sealed class Spec
     public JsonDocument SpecJson { get; set; } = JsonDocument.Parse("{}");
 
     public Guid? LlmCallId { get; set; }
+
+    /// <summary>
+    /// W4: the project context the draft was written with — which module page and glossary entries (ids, states,
+    /// versions) were in the prompt as background. Null for specs drafted before W4 or carried forward. See
+    /// <see cref="Llm.ProjectContextRules"/>.
+    /// </summary>
+    public string? ContextJson { get; set; }
+
     public Guid? CreatedBy { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }

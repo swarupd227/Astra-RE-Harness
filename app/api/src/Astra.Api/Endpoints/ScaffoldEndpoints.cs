@@ -517,6 +517,9 @@ public static class ScaffoldEndpoints
         // manifests carry neither field and read as archetype packages.
         var mode = manifest.RootElement.TryGetProperty("mode", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : "archetype";
         var unit = manifest.RootElement.TryGetProperty("unit", out var u) && u.ValueKind == JsonValueKind.Object ? u.Clone() : (JsonElement?)null;
+        // W4 — what the package was generated with (module page, glossary, pattern template and why); null before W4.
+        var context = manifest.RootElement.TryGetProperty("context", out var cx) && cx.ValueKind == JsonValueKind.Object ? cx.Clone() : (JsonElement?)null;
+        var notes = Astra.Api.Llm.ProjectContextRules.Note(scaffold.ContextJson ?? context?.GetRawText());
         return new
         {
             id = scaffold.Id,
@@ -525,6 +528,8 @@ public static class ScaffoldEndpoints
             targetPlatform = scaffold.TargetPlatform,
             mode,
             unit,
+            context,
+            notes,
             fileCount = scaffold.FileCount,
             totalLines = scaffold.TotalLines,
             todoCount = scaffold.TodoCount,
