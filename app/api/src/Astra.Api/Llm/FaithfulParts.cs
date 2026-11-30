@@ -17,10 +17,18 @@ public static class FaithfulParts
     /// <summary>Namespace of the reviewed compatibility runtime: nothing generated may declare types in it.</summary>
     public const string RuntimeNamespace = "Faithful.Vb6";
 
+    /// <summary>Types the VB6 runtime defines that a stub in the app's namespace must never redeclare: C# cannot extend a
+    /// static class across namespaces, so such a stub silently hides the runtime type (every Vb.MsgBox then fails).</summary>
+    public static readonly HashSet<string> RuntimeTypeNames = new(StringComparer.Ordinal)
+    {
+        "Vb", "App", "Err", "Screen", "Forms", "Layout", "VbForm", "VbKey", "VbColor", "VbConst", "VbMousePointer",
+        "VbMsgBoxStyle", "VbMsgBoxResult", "VbException", "VbPicture", "VbFont",
+    };
+
     /// <param name="ownClass">The unit's own class: a stub file never declares it (another part writes the real members).</param>
     public static List<FaithfulConversion.PackageFile> Dedupe(IReadOnlyList<FaithfulConversion.PackageFile> files, string? ownClass = null)
     {
-        files = UnqualifyTopLevelTypes(HoistSelfNamedConstants(files.Select(f => RewriteVb6Calls(DropForbiddenStubTypes(f, ownClass))).ToList()));
+        files = UnqualifyTopLevelTypes(HoistSelfNamedConstants(files.Select(f => RewriteFunctionNameReturns(RewriteVb6Calls(DropForbiddenStubTypes(f, ownClass)))).ToList()));
         var seenMembers = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);   // type → member keys
         var typesWithAttributes = new HashSet<string>(StringComparer.Ordinal);
         var enums = new HashSet<string>(StringComparer.Ordinal);   // enums already declared (an enum cannot be partial)
@@ -111,6 +119,7 @@ public static class FaithfulParts
             {
                 var ns = t.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().FirstOrDefault()?.Name.ToString() ?? "";
                 return ns == RuntimeNamespace
+                    || RuntimeTypeNames.Contains(t.Identifier.Text)   // a stub "extending" a runtime type hides it
                     || (ownClass is { Length: > 0 } && string.Equals(t.Identifier.Text, ownClass, StringComparison.Ordinal));
             })
             .ToList();
@@ -361,6 +370,59 @@ public static class FaithfulParts
             });
             return rewritten == f.Content ? f : f with { Content = rewritten };
         }).ToList();
+    }
+
+    /// <summary>
+    /// VB6 returns a Function's value by assigning to its name (<c>Num2Date = d</c>) and may read it back; carried into
+    /// C# unchanged that is an assignment to, or a read of, a method group (CS1656 / CS0428). In each non-void method
+    /// of a VB6 file whose body does that, those uses become a local <c>{Name}_Result</c> declared first (VB6's
+    /// default value), <c>return {Name};</c> becomes <c>return {Name}_Result;</c>, and a body that can fall off its end
+    /// returns the local — exactly VB6's semantics. Calls <c>Name(…)</c> are untouched. Pure.
+    /// </summary>
+    private static FaithfulConversion.PackageFile RewriteFunctionNameReturns(FaithfulConversion.PackageFile f)
+    {
+        if (!f.Path.StartsWith("src/", StringComparison.OrdinalIgnoreCase) || FaithfulConversion.IsReserved(f.Path)
+            || !f.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+            || !f.Content.Contains("using Faithful.Vb6;", StringComparison.Ordinal)) return f;
+        var tree = CSharpSyntaxTree.ParseText(f.Content);
+        if (tree.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error)) return f;
+        var root = tree.GetCompilationUnitRoot();
+        var targets = root.DescendantNodes().OfType<MethodDeclarationSyntax>()
+            .Where(m => m.Body is not null && !(m.ReturnType is PredefinedTypeSyntax p && p.Keyword.IsKind(SyntaxKind.VoidKeyword)))
+            .Where(m => NameUsesAsValue(m).Any())
+            .ToList();
+        if (targets.Count == 0) return f;
+        var rewritten = root.ReplaceNodes(targets, (original, _) =>
+        {
+            var local = original.Identifier.Text + "_Result";
+            var uses = NameUsesAsValue(original).ToList();
+            var body = original.Body!.ReplaceNodes(
+                uses.Select(u => (SyntaxNode)u),
+                (o, _) => SyntaxFactory.IdentifierName(local).WithTriviaFrom(o));
+            var decl = SyntaxFactory.ParseStatement($"{original.ReturnType.WithoutTrivia()} {local} = default!;\n")
+                .WithLeadingTrivia(body.Statements.FirstOrDefault()?.GetLeadingTrivia() ?? default);
+            var statements = body.Statements.Insert(0, decl);
+            if (statements.LastOrDefault() is not (ReturnStatementSyntax or ThrowStatementSyntax))
+                statements = statements.Add(SyntaxFactory.ParseStatement($"return {local};\n")
+                    .WithLeadingTrivia(decl.GetLeadingTrivia()));
+            return original.WithBody(body.WithStatements(statements));
+        });
+        return f with { Content = rewritten.ToFullString() };
+    }
+
+    /// <summary>The identifiers in a method's body that use the method's own name as a value: assigned to, returned,
+    /// or read — anything but a call (or a member access on something else).</summary>
+    private static IEnumerable<IdentifierNameSyntax> NameUsesAsValue(MethodDeclarationSyntax m)
+    {
+        var name = m.Identifier.Text;
+        foreach (var id in m.Body!.DescendantNodes().OfType<IdentifierNameSyntax>().Where(i => i.Identifier.Text == name))
+        {
+            if (id.Parent is InvocationExpressionSyntax inv && inv.Expression == id) continue;          // Name(…)
+            if (id.Parent is MemberAccessExpressionSyntax ma && ma.Name == id) continue;                // x.Name
+            if (id.Parent is NameColonSyntax or NameEqualsSyntax) continue;                             // named argument
+            if (id.Ancestors().Any(a => a is LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax)) continue;
+            yield return id;
+        }
     }
 
     private static readonly System.Text.RegularExpressions.Regex FileGetCall =

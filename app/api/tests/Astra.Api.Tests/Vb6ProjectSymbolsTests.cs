@@ -430,6 +430,31 @@ public class Vb6ProjectSymbolsTests
         Assert.Contains("m == cFileMode.cFileInfoBrief", r[1].Content);
     }
 
+    [Fact]
+    public void A_VB6_function_returning_through_its_own_name_gets_a_result_local()
+    {
+        var f = new FaithfulConversion.PackageFile("src/ScheduleMod.Part2.cs", "csharp", """
+            using Faithful.Vb6;
+            namespace Faithful.Vb6App;
+            public static partial class ScheduleMod
+            {
+                public static string Num2Date(int n)
+                {
+                    if (n == 0) { Num2Date = ""; return Num2Date; }
+                    Num2Date = n.ToString();
+                    var again = Num2Date(n - 1);
+                }
+                public static void NotAFunction() { }
+            }
+            """, []);
+        var c = FaithfulParts.Dedupe([f])[0].Content;
+        Assert.Contains("string Num2Date_Result = default!;", c);
+        Assert.Contains("Num2Date_Result = \"\"; return Num2Date_Result;", c);
+        Assert.Contains("Num2Date_Result = n.ToString();", c);
+        Assert.Contains("Num2Date(n - 1)", c);                       // the call stays a call
+        Assert.Contains("return Num2Date_Result;", c.Substring(c.IndexOf("Num2Date(n - 1)", StringComparison.Ordinal)));
+    }
+
     /// <summary>Re-merge a downloaded package with the current rules: set FAITHFUL_PACKAGE_DIR (and FAITHFUL_CLASS);
     /// every src/*.cs file is rewritten in place, so the folder can then be built.</summary>
     [Fact]

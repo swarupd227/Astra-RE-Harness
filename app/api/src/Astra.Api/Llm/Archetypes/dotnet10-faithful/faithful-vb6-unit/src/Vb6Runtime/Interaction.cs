@@ -178,6 +178,9 @@ public static class Vb
     public static void FileGet(int fileNumber, ref decimal value, long recordNumber = -1) => Microsoft.VisualBasic.FileSystem.FileGet(fileNumber, ref value, recordNumber);
     public static void FileGet(int fileNumber, ref DateTime value, long recordNumber = -1) => Microsoft.VisualBasic.FileSystem.FileGet(fileNumber, ref value, recordNumber);
 
+    /// <summary>VB6's <c>Screen</c> reached as <c>Vb.Screen</c>: the same values as the static <see cref="Faithful.Vb6.Screen"/>.</summary>
+    public static VbScreenView Screen { get; } = new();
+
     /// <summary>VB6 <c>SendKeys</c>: synthesised keystrokes have no meaning on a web page; the keys are recorded on
     /// <see cref="SentKeys"/> so a test can see what the routine sent.</summary>
     public static void SendKeys(string keys, bool wait = false) => SentKeys.Add(keys);
@@ -389,6 +392,18 @@ public static class Screen
     public static int Height { get; set; } = 1080 * 15;
     public static int TwipsPerPixelX => 15;
     public static int TwipsPerPixelY => 15;
+}
+
+/// <summary>The Screen object as an instance (for <c>Vb.Screen.Width</c>); reads and writes the static Screen.</summary>
+public sealed class VbScreenView
+{
+    public int MousePointer { get => Screen.MousePointer; set => Screen.MousePointer = value; }
+    public VbForm? ActiveForm { get => Screen.ActiveForm; set => Screen.ActiveForm = value; }
+    public VbControl? ActiveControl { get => Screen.ActiveControl; set => Screen.ActiveControl = value; }
+    public int Width => Screen.Width;
+    public int Height => Screen.Height;
+    public int TwipsPerPixelX => Screen.TwipsPerPixelX;
+    public int TwipsPerPixelY => Screen.TwipsPerPixelY;
 }
 
 /// <summary>A control's place on the page: VB6 twips (15 per pixel) as absolute CSS, so the form keeps its layout.</summary>

@@ -299,6 +299,40 @@ public class VbFlexGrid : VbControl
     public int CellForeColor { get; set; }
     public bool CellFontBold { get; set; }
 
+    // VSFlexGrid cell properties (Cell(flexcpX, r1, c1, r2, c2) = v) and view members: kept as state, since the page
+    // draws the grid from TextMatrix; a test can read back what a routine set.
+    private readonly Dictionary<(VbFlexGridProperty, int, int), object?> _cellProps = new();
+
+    /// <summary>VSFlexGrid <c>.Cell(prop, row1, col1[, row2, col2]) = value</c>: sets the property on every cell of the range.</summary>
+    public void Cell(VbFlexGridProperty property, int row1, int col1, int row2, int col2, object? value)
+    {
+        for (var r = Math.Min(row1, row2); r <= Math.Max(row1, row2); r++)
+            for (var c = Math.Min(col1, col2); c <= Math.Max(col1, col2); c++)
+                if (property == VbFlexGridProperty.flexcpText && r < Rows && c < Cols) _cells[r][c] = Convert.ToString(value) ?? "";
+                else _cellProps[(property, r, c)] = value;
+    }
+
+    public void Cell(VbFlexGridProperty property, int row, int col, object? value) => Cell(property, row, col, row, col, value);
+
+    /// <summary>VSFlexGrid <c>.Cell(prop, row, col)</c> read.</summary>
+    public object? Cell(VbFlexGridProperty property, int row, int col) =>
+        property == VbFlexGridProperty.flexcpText ? _cells[row][col] : _cellProps.GetValueOrDefault((property, row, col));
+
+    public void ShowCell(int row, int col) { if (row < TopRow) TopRow = row; }
+    public void EditCell() { }
+    public int EditSelStart { get; set; }
+    public int EditSelLength { get; set; }
+    public string EditText { get; set; } = "";
+    public int BottomRow => Math.Max(TopRow, Rows - 1);
+    public int RowPos(int row) => row * 240;
+    public int ColPos(int col) => col * 1000;
+    public int ClientHeight { get; set; } = 2400;
+    public int ClientWidth { get; set; } = 6000;
+    public int BackColorBkg { get; set; }
+    public int BackColorFixed { get; set; }
+    public int BackColorSel { get; set; }
+    public int ForeColorSel { get; set; }
+
     public int Rows
     {
         get => _cells.Count;
@@ -394,4 +428,22 @@ public sealed class VbControlArray<T> where T : VbControl, new()
     /// <summary>VB6 <c>Unload ctl(i)</c>.</summary>
     public void Unload(int index) => _items.Remove(index);
     public IEnumerable<T> Items => _items.Values;
+}
+
+/// <summary>VSFlexGrid's CellPropertySettings (the values VSFlexGrid8 uses).</summary>
+public enum VbFlexGridProperty
+{
+    flexcpText = 0, flexcpTextStyle = 1, flexcpAlignment = 2, flexcpPicture = 3, flexcpPictureAlignment = 4,
+    flexcpChecked = 5, flexcpBackColor = 6, flexcpForeColor = 7, flexcpFloodPercent = 8, flexcpFloodColor = 9,
+    flexcpFont = 10, flexcpFontName = 11, flexcpFontSize = 12, flexcpFontBold = 13, flexcpFontItalic = 14,
+    flexcpFontUnderline = 15, flexcpFontStrikethru = 16, flexcpFontWidth = 17,
+}
+
+/// <summary>Scripting.Dictionary members a conversion to <c>Dictionary&lt;object, object&gt;</c> keeps using.</summary>
+public static class VbDictionaryExtensions
+{
+    public static bool Exists(this Dictionary<object, object> d, object key) => d.ContainsKey(key);
+    public static object[] Keys(this Dictionary<object, object> d, int _ = 0) => d.Keys.ToArray();
+    public static object[] Items(this Dictionary<object, object> d) => d.Values.ToArray();
+    public static void RemoveAll(this Dictionary<object, object> d) => d.Clear();
 }

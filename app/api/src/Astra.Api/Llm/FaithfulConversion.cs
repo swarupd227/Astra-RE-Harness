@@ -615,7 +615,7 @@ public static class FaithfulConversion
     /// them alone and the rest of a large part, which compiled, is kept byte for byte. Null when the errors are
     /// elsewhere too (a stub, a declaration, a test) or spread over more routines: then the part is regenerated. Pure.
     /// </summary>
-    public static RoutineRepair? RoutinesToRepair(string? repairHint, string? filesJson, UnitPart part, string className, int maxRoutines = 6)
+    public static RoutineRepair? RoutinesToRepair(string? repairHint, string? filesJson, UnitPart part, string className, int maxRoutines = 20)
     {
         if (string.IsNullOrWhiteSpace(repairHint) || part.Count <= 1 || part.Number == 1) return null;
         var mine = PreviousPartFiles(filesJson, part, className);
