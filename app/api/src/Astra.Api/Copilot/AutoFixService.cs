@@ -137,10 +137,7 @@ public sealed class AutoFixService
                 if (scaffoldId is null) { _bus.State(runId, "validation", "FAILED", $"Could not generate code for `{routineName}`."); return; }
             }
 
-            // A faithful package written under older rules may only need the deterministic merge (a member two parts both
-            // declared, a stub of a runtime type): apply the current rules before asking the model for anything.
-            if (targetStack.StartsWith("dotnet10-faithful", StringComparison.OrdinalIgnoreCase))
-                await RemergeAsync(runId, sp, db, blob, scaffoldId.Value, ct);
+            var faithful = targetStack.StartsWith("dotnet10-faithful", StringComparison.OrdinalIgnoreCase);
 
             (int Score, int Round, string SnapshotUri)? best = null;
             var compared = false;
@@ -176,13 +173,34 @@ public sealed class AutoFixService
                     _bus.Log(runId, "validation", "restoring",
                         $"An earlier fix loop left a better version (score {earlier.Score} vs {result.Score}); restoring it before round 1.");
                     await RestoreAsync(runId, sp, db, blob, scaffoldId.Value, (earlier.Score, 0, earlier.SnapshotUri), ct);
-                    // The restored version was written under older rules: it gets the current deterministic merge too.
-                    if (targetStack.StartsWith("dotnet10-faithful", StringComparison.OrdinalIgnoreCase))
-                        await RemergeAsync(runId, sp, db, blob, scaffoldId.Value, ct, force: true);
                     result = await RunGatesAsync(runId, sp, scaffoldId.Value, equivalence, ct) with { MustCompare = compared };
                     last = result;
                     _bus.Publish(runId, "validation", "gates", "item", new { kind = "autofixRound", round, scaffoldId, score = result.Score, green = result.Green },
                         $"Starting point (restored): {result.Line}");
+                }
+
+                // A faithful package written under older rules may only need the deterministic merge (a member two parts
+                // both declared, a stub of a runtime type). It is tried before the model, and KEPT ONLY IF IT IS NOT WORSE:
+                // a merge rule must never turn a near-green package into a broken one.
+                if (round == 0 && faithful && !result.Green
+                    && await RemergeAsync(runId, sp, db, blob, scaffoldId.Value, ct) is { } before)
+                {
+                    var merged = await RunGatesAsync(runId, sp, scaffoldId.Value, equivalence, ct) with { MustCompare = compared };
+                    if (merged.Score >= result.Score)
+                    {
+                        result = merged;
+                        last = result;
+                        _bus.Publish(runId, "validation", "gates", "item", new { kind = "autofixRound", round, scaffoldId, score = result.Score, green = result.Green },
+                            $"Starting point (re-merged): {result.Line}");
+                    }
+                    else
+                    {
+                        await SetPackageAsync(db, scaffoldId.Value, before, ct);
+                        _bus.Log(runId, "validation", "remerging",
+                            $"The re-merge made it worse ({merged.Line}); kept the package as it was.");
+                        result = await RunGatesAsync(runId, sp, scaffoldId.Value, equivalence, ct) with { MustCompare = compared };
+                        last = result;
+                    }
                 }
 
                 if (best is null || result.Score > best.Value.Score)
@@ -333,31 +351,38 @@ public sealed class AutoFixService
         catch (Exception ex) when (ex is not OperationCanceledException) { /* the in-loop best still applies */ }
     }
 
-    private async Task RemergeAsync(Guid runId, IServiceProvider sp, AppDbContext db, IBlobClient blob, Guid scaffoldId, CancellationToken ct, bool force = false)
+    /// <summary>Re-merges the package with the current rules into a NEW blob and points the scaffold at it; returns the
+    /// package it replaced (so a worse result can be undone), or null when nothing changed.</summary>
+    private async Task<string?> RemergeAsync(Guid runId, IServiceProvider sp, AppDbContext db, IBlobClient blob, Guid scaffoldId, CancellationToken ct)
     {
         try
         {
             var scaffold = await db.Scaffolds.FirstAsync(s => s.Id == scaffoldId, ct);
-            if (scaffold.PackageBlobUri is not { Length: > 0 } packageUri) return;
-            // A package whose last build passed is left exactly as it is: the merge exists to rescue failing ones.
-            var lastCompile = await db.ValidationRuns.AsNoTracking()
-                .Where(r => r.ScaffoldId == scaffoldId && r.Stage == "COMPILE")
-                .OrderByDescending(r => r.StartedAt).Select(r => r.Status).FirstOrDefaultAsync(ct);
-            if (lastCompile == "PASSED" && !force) return;
+            if (scaffold.PackageBlobUri is not { Length: > 0 } packageUri) return null;
             var runtime = sp.GetRequiredService<Astra.Api.Llm.Archetypes.ArchetypeRegistry>().Get("dotnet10-faithful", "faithful-vb6-unit")?.Files
                 .Where(f => f.Path.Replace('\\', '/').StartsWith("src/Vb6Runtime/", StringComparison.OrdinalIgnoreCase))
                 .ToDictionary(f => f.Path.Replace('\\', '/'), f => f.Content, StringComparer.OrdinalIgnoreCase);
             var merged = Astra.Api.Llm.FaithfulParts.RemergeManifest(await blob.GetTextAsync(packageUri, ct), ownClass: null, runtime);
-            if (merged is null) return;
+            if (merged is null) return null;
             var storage = sp.GetRequiredService<StorageOptions>();
-            scaffold.PackageBlobUri = await blob.PutTextAsync(storage.Buckets.Scaffolds, $"{scaffoldId}/manifest.json", merged, "application/json", ct);
+            scaffold.PackageBlobUri = await blob.PutTextAsync(storage.Buckets.Scaffolds,
+                $"{scaffoldId}/autofix/remerged-{runId:N}.json", merged, "application/json", ct);
             await db.SaveChangesAsync(ct);
             _bus.Log(runId, "validation", "remerging", "Re-merged the package's parts with the current rules (no model call).");
+            return packageUri;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning(ex, "Re-merging scaffold {Scaffold} failed; continuing with the package as it is", scaffoldId);
+            return null;
         }
+    }
+
+    private static async Task SetPackageAsync(AppDbContext db, Guid scaffoldId, string packageUri, CancellationToken ct)
+    {
+        var scaffold = await db.Scaffolds.FirstAsync(s => s.Id == scaffoldId, ct);
+        scaffold.PackageBlobUri = packageUri;
+        await db.SaveChangesAsync(ct);
     }
 
     private IServiceScope CreateScope(Persona persona, string displayName)
