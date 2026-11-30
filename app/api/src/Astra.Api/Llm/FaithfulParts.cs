@@ -20,7 +20,7 @@ public static class FaithfulParts
     /// <param name="ownClass">The unit's own class: a stub file never declares it (another part writes the real members).</param>
     public static List<FaithfulConversion.PackageFile> Dedupe(IReadOnlyList<FaithfulConversion.PackageFile> files, string? ownClass = null)
     {
-        files = HoistSelfNamedConstants(files.Select(f => RewriteVb6Calls(DropForbiddenStubTypes(f, ownClass))).ToList());
+        files = UnqualifyTopLevelTypes(HoistSelfNamedConstants(files.Select(f => RewriteVb6Calls(DropForbiddenStubTypes(f, ownClass))).ToList()));
         var seenMembers = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);   // type → member keys
         var typesWithAttributes = new HashSet<string>(StringComparer.Ordinal);
         var enums = new HashSet<string>(StringComparer.Ordinal);   // enums already declared (an enum cannot be partial)
@@ -304,6 +304,63 @@ public static class FaithfulParts
             && f.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && f.Content.Contains("using Faithful.Vb6;", StringComparison.Ordinal)
                 ? f with { Content = qualified.Replace(f.Content, "Globals.") }
                 : f).ToList();
+    }
+
+    /// <summary>
+    /// VB6 names a module's Enum or Type through the module (<c>ScheduleMod.cFileMode</c>), but the conversion declares
+    /// them at namespace level, so the qualified C# name does not exist (CS0426). In the VB6 files, <c>Unit.T</c> where T
+    /// is a namespace-level type of the app and is not nested in Unit becomes <c>T</c>. Pure.
+    /// </summary>
+    private static List<FaithfulConversion.PackageFile> UnqualifyTopLevelTypes(List<FaithfulConversion.PackageFile> files)
+    {
+        var vb6 = files.Where(f => f.Path.StartsWith("src/", StringComparison.OrdinalIgnoreCase) && !FaithfulConversion.IsReserved(f.Path)
+                                   && f.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+                                   && f.Content.Contains("namespace " + FaithfulConversion.Vb6Namespace, StringComparison.Ordinal)).ToList();
+        if (vb6.Count == 0) return files;
+        var topLevel = new HashSet<string>(StringComparer.Ordinal);
+        var nested = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);   // class → its nested type names
+        foreach (var f in vb6)
+        {
+            var root = CSharpSyntaxTree.ParseText(f.Content).GetCompilationUnitRoot();
+            foreach (var t in root.DescendantNodes().OfType<BaseTypeDeclarationSyntax>())
+            {
+                if (t.Parent is BaseNamespaceDeclarationSyntax or CompilationUnitSyntax)
+                {
+                    topLevel.Add(t.Identifier.Text);
+                    // Its members count as "nested" names too: Globals.X where Globals has a member X is a real reference.
+                    if (t is TypeDeclarationSyntax td)
+                    {
+                        if (!nested.TryGetValue(td.Identifier.Text, out var own)) nested[td.Identifier.Text] = own = new(StringComparer.Ordinal);
+                        foreach (var m in td.Members)
+                            foreach (var n in MemberNames(m).Concat(m is BaseMethodDeclarationSyntax or PropertyDeclarationSyntax ? [RoutineName(m)] : []))
+                                own.Add(n);
+                    }
+                    continue;
+                }
+                if (t.Parent is TypeDeclarationSyntax outer)
+                {
+                    if (!nested.TryGetValue(outer.Identifier.Text, out var set)) nested[outer.Identifier.Text] = set = new(StringComparer.Ordinal);
+                    set.Add(t.Identifier.Text);
+                }
+            }
+        }
+        // Classes are the qualifiers; a type nested anywhere under that name is a real qualified reference, left alone.
+        var qualifiers = topLevel.ToList();
+        if (qualifiers.Count == 0) return files;
+        var pattern = new System.Text.RegularExpressions.Regex(
+            @"(?<![\w.])(?<q>" + string.Join("|", qualifiers.Select(System.Text.RegularExpressions.Regex.Escape)) + @")\.(?<t>\w+)\b(?!\s*\()");
+        return files.Select(f =>
+        {
+            if (!vb6.Contains(f)) return f;
+            var rewritten = pattern.Replace(f.Content, m =>
+            {
+                var q = m.Groups["q"].Value;
+                var t = m.Groups["t"].Value;
+                var isNested = nested.TryGetValue(q, out var set) && set.Contains(t);
+                return topLevel.Contains(t) && !isNested && q != t ? t : m.Value;
+            });
+            return rewritten == f.Content ? f : f with { Content = rewritten };
+        }).ToList();
     }
 
     private static readonly System.Text.RegularExpressions.Regex FileGetCall =

@@ -406,6 +406,30 @@ public class Vb6ProjectSymbolsTests
         Assert.Contains("ShowPageSetup.ShowPageSetup", t[1].Content);
     }
 
+    [Fact]
+    public void A_module_qualified_name_of_a_namespace_level_type_loses_the_module()
+    {
+        var module = new FaithfulConversion.PackageFile("src/ScheduleMod.cs", "csharp", """
+            namespace Faithful.Vb6App;
+            public enum cFileMode { cFileInfoBrief = 1 }
+            public static partial class ScheduleMod
+            {
+                public enum Inner { A }
+                public static int cFileMode2;
+            }
+            """, []);
+        var stub = new FaithfulConversion.PackageFile("src/Stubs/Units/Globals.Part3.cs", "csharp", """
+            namespace Faithful.Vb6App;
+            public static partial class Globals
+            {
+                public static bool Get(ScheduleMod.cFileMode m, ScheduleMod.Inner i) => m == ScheduleMod.cFileMode.cFileInfoBrief;
+            }
+            """, []);
+        var r = FaithfulParts.Dedupe([module, stub]);
+        Assert.Contains("Get(cFileMode m, ScheduleMod.Inner i)", r[1].Content);   // nested type keeps its qualifier
+        Assert.Contains("m == cFileMode.cFileInfoBrief", r[1].Content);
+    }
+
     /// <summary>Re-merge a downloaded package with the current rules: set FAITHFUL_PACKAGE_DIR (and FAITHFUL_CLASS);
     /// every src/*.cs file is rewritten in place, so the folder can then be built.</summary>
     [Fact]
