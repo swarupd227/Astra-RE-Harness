@@ -22,11 +22,15 @@ public sealed record WorkRunRequest(
     Guid? ConversationId = null,
     Guid? MigrationWaveId = null,
     bool Regenerate = false,
-    string? OverrideReason = null);
+    string? OverrideReason = null,
+    IReadOnlyList<string>? Notes = null);
 
 public sealed record WorkRunPreview(PlanResult Plan, IReadOnlyDictionary<string, int> Caps, IReadOnlyList<string> Warnings);
 
-public sealed record WaveSelection(MigrationPlan Plan, IReadOnlyList<MigrationWave> Waves, IReadOnlyList<(Guid SubroutineId, int Wave)> Routines);
+/// <param name="OutOfScope">W3: names of the chosen waves' code units outside the decision's scope, left out of the run (reported).</param>
+/// <param name="Notes">W3: what the selection wants said on the Confirm card and in the result (left-out units, a wave picked out of order).</param>
+public sealed record WaveSelection(MigrationPlan Plan, IReadOnlyList<MigrationWave> Waves, IReadOnlyList<(Guid SubroutineId, int Wave)> Routines,
+    IReadOnlyList<string>? OutOfScope = null, IReadOnlyList<string>? Notes = null);
 
 /// <param name="Workflow">Set when the workflow guard blocked the run: routes answer its 409 body, tools its reason and next step.</param>
 public sealed record WorkError(int Status, string Code, string Message, Workflow.GuardDecision? Workflow = null);
@@ -50,11 +54,13 @@ public sealed class WorkRunService
     private readonly ArchetypeRegistry _archetypes;
     private readonly IAuditLogger _audit;
     private readonly Workflow.WorkflowGuard _guard;
+    private readonly Workflow.ProjectWorkflowService? _workflows;
 
     public WorkRunService(AppDbContext db, WorkQueue queue, WorkScheduler scheduler, ArchetypeRegistry archetypes, IAuditLogger audit,
-        Workflow.WorkflowGuard guard)
+        Workflow.WorkflowGuard guard, Workflow.ProjectWorkflowService? workflows = null)
     {
         _guard = guard;
+        _workflows = workflows;
         _db = db;
         _queue = queue;
         _scheduler = scheduler;
@@ -72,7 +78,10 @@ public sealed class WorkRunService
     // ── selecting routines ───────────────────────────────────────────────
 
     /// <summary>The routines of one wave (or every wave) of the programme's APPROVED plan.
-    /// A draft is not executed: approving a plan is a person's decision.</summary>
+    /// A draft is not executed: approving a plan is a person's decision.
+    /// W3: with no wave named, the guided workflow's current wave is taken — the lowest wave that has not passed Verify
+    /// (later waves unlock only when it has). The decision's scope limits each wave; the units it leaves out are named in
+    /// <see cref="WaveSelection.Notes"/>, never dropped silently.</summary>
     public async Task<(WaveSelection? Selection, WorkError? Error)> SelectWaveAsync(Guid corpusId, int? waveNumber, bool allWaves, IReadOnlyList<string> stages, CancellationToken ct)
     {
         var versionId = await _db.Corpora.AsNoTracking().Where(c => c.Id == corpusId).Select(c => c.LatestVersionId).FirstOrDefaultAsync(ct);
@@ -88,6 +97,15 @@ public sealed class WorkRunService
         }
 
         var waves = await _db.MigrationWaves.AsNoTracking().Where(w => w.MigrationPlanId == plan.Id).OrderBy(w => w.WaveNumber).ToListAsync(ct);
+
+        // The guided workflow over the same plan: its current wave and the decision's scope.
+        var snapshot = _workflows is null ? null : await _workflows.LoadSnapshotAsync(_db, corpusId, ct);
+        var workflow = snapshot is null ? null : Workflow.ProjectWorkflowDeriver.Derive(snapshot);
+        var inOrder = workflow is not null && snapshot!.Plan?.Id == plan.Id;
+        IReadOnlySet<Guid> outOfScope = snapshot?.OutOfScope ?? new HashSet<Guid>();
+        IReadOnlyList<Guid> InScope(MigrationWave w) => RoutineIds(w).Where(id => !outOfScope.Contains(id)).ToList();
+        var notes = new List<string>();
+
         List<MigrationWave> chosen;
         if (allWaves) chosen = waves;
         else if (waveNumber is { } n)
@@ -97,22 +115,54 @@ public sealed class WorkRunService
         }
         else
         {
-            // The next wave: the first one with a routine an agent could still move forward.
             chosen = new();
-            foreach (var wave in waves)
+            var current = inOrder && workflow!.Scope.Kind == "wave" ? waves.FirstOrDefault(w => w.Id == workflow.Scope.WaveId) : null;
+            var currentHasWork = current is not null && await HasAgentWorkAsync(corpusId, current, InScope(current), stages, ct);
+            var pick = Workflow.WaveOrder.Pick(inOrder ? workflow : null, snapshot?.Enforce ?? false, currentHasWork);
+            switch (pick.Kind)
             {
-                var snapshots = await SnapshotsAsync(corpusId, RoutineIds(wave).Select(id => (id, wave.WaveNumber)).ToList(), ct);
-                if (WorkPlanner.Expand(snapshots, stages).Items.Any(i => !WorkStages.IsHuman(i.Kind)))
-                {
-                    chosen.Add(wave);
+                case Workflow.WaveOrder.AllVerified:
+                case Workflow.WaveOrder.Waiting:
+                    return (null, new(409, pick.Kind, pick.Message!));
+                case Workflow.WaveOrder.Current when current is not null:
+                    chosen.Add(current);
                     break;
+                case Workflow.WaveOrder.Fallback:
+                    notes.Add(pick.Message!);
+                    break;
+            }
+            if (chosen.Count == 0)
+            {
+                // Outside the workflow's order (no current wave, or a log-only project): the first wave with agent work.
+                foreach (var wave in waves)
+                {
+                    if (wave == current) continue;
+                    if (await HasAgentWorkAsync(corpusId, wave, InScope(wave), stages, ct))
+                    {
+                        chosen.Add(wave);
+                        break;
+                    }
                 }
             }
             if (chosen.Count == 0) return (null, new(409, "wave.nothing_left", "No wave of the plan has anything left for an agent to do at these stages."));
         }
 
-        var routines = chosen.SelectMany(w => RoutineIds(w).Select(id => (id, w.WaveNumber))).ToList();
-        return (new WaveSelection(plan, chosen, routines), null);
+        var routines = chosen.SelectMany(w => InScope(w).Select(id => (id, w.WaveNumber))).ToList();
+        var left = chosen.SelectMany(RoutineIds).Where(outOfScope.Contains).Distinct().ToList();
+        var leftNames = new List<string>();
+        if (left.Count > 0)
+        {
+            leftNames = await _db.Subroutines.AsNoTracking().Where(s => left.Contains(s.Id)).Select(s => s.Name).OrderBy(n => n).Take(20).ToListAsync(ct);
+            notes.Insert(0, $"{left.Count} code unit(s) of {(chosen.Count == 1 ? $"wave {chosen[0].WaveNumber}" : "these waves")} are outside the decision's scope and were left out: "
+                + string.Join(", ", leftNames) + (left.Count > leftNames.Count ? $" (+{left.Count - leftNames.Count})" : "") + ".");
+        }
+        return (new WaveSelection(plan, chosen, routines, leftNames, notes), null);
+    }
+
+    private async Task<bool> HasAgentWorkAsync(Guid corpusId, MigrationWave wave, IReadOnlyList<Guid> ids, IReadOnlyList<string> stages, CancellationToken ct)
+    {
+        var snapshots = await SnapshotsAsync(corpusId, ids.Select(id => (id, wave.WaveNumber)).ToList(), ct);
+        return WorkPlanner.Expand(snapshots, stages).Items.Any(i => !WorkStages.IsHuman(i.Kind));
     }
 
     public static IReadOnlyList<Guid> RoutineIds(MigrationWave wave)
@@ -169,7 +219,7 @@ public sealed class WorkRunService
 
         var caps = WorkStages.MergeCaps(WorkStages.DefaultCaps, request.Caps);
 
-        var warnings = new List<string>();
+        var warnings = new List<string>(request.Notes ?? Array.Empty<string>());
         if (plan.Count(WorkStages.Scaffold) > 0)
         {
             var scaffolding = plan.Items.Where(i => i.Kind == WorkStages.Scaffold).Select(i => i.SubjectId).ToArray();

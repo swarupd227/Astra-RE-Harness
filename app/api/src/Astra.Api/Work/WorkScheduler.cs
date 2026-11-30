@@ -140,7 +140,10 @@ public sealed class WorkScheduler : BackgroundService
     /// <summary>Have the Narrator follow a run into its thread.</summary>
     public void Follow(WorkRun run)
     {
-        if (run.ConversationId is not { } conversation) return;
+        // W3: a run queued without a thread is followed into the project's thread, so its summary and the workflow's
+        // next step are still told.
+        var conversation = run.ConversationId ?? Guid.Empty;
+        if (conversation == Guid.Empty && run.CorpusId == Guid.Empty) return;
         _narrator.Track(run.Id, conversation, "programme", "work-run", run.Label, run.CorpusId,
             run.Persona.ToLowerInvariant(), run.DisplayName);
     }

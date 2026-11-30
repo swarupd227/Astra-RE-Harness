@@ -47,10 +47,14 @@ public sealed class SpecReviewService
         return schemas.DefaultIfEmpty(null).Any(s => SpecShape.HasClaims(spec.SpecJson.RootElement, s));
     }
 
+    private readonly Workflow.WorkflowNarrator? _narrator;
+
     public SpecReviewService(
         AppDbContext db, IHsmSigner signer, IBlobClient blob, StorageOptions storage,
-        IAuditLogger audit, ILogger<SpecReviewService> log, SpecSchemaProvider? schemas = null)
+        IAuditLogger audit, ILogger<SpecReviewService> log, SpecSchemaProvider? schemas = null,
+        Workflow.WorkflowNarrator? narrator = null)
     {
+        _narrator = narrator;
         _schemas = schemas;
         _db = db;
         _signer = signer;
@@ -208,6 +212,11 @@ public sealed class SpecReviewService
             !confirmation.Contains("I have reviewed every claim", StringComparison.OrdinalIgnoreCase))
             return (null, new(400, "spec.sign.confirmation_required", "The canonical confirmation sentence is required."));
 
+        // W3: the workflow before the signature (a single sign-off; a bulk one is narrated once, around the batch), so a
+        // Specify gate met by it is told in the project's thread.
+        var corpusId = !bulk && _narrator is not null ? await CorpusOfVersionAsync(spec.SourceVersionId, ct) : null;
+        var before = corpusId is null ? null : await _narrator!.CaptureAsync(corpusId, ct);
+
         var reviews = await _db.ClaimReviews.Where(r => r.SpecId == specId).ToListAsync(ct);
         var withReviews = ApplyReviews(spec.SpecJson, reviews);
         var canonical = CanonicalJson.Serialize(withReviews.RootElement);
@@ -326,8 +335,12 @@ public sealed class SpecReviewService
             },
             ctx, ct);
 
+        _narrator?.NarrateAfter(corpusId, before);
         return (new SignOutcome(sig, spec.State, false), null);
     }
+
+    private async Task<Guid?> CorpusOfVersionAsync(Guid sourceVersionId, CancellationToken ct) =>
+        await _db.SourceVersions.AsNoTracking().Where(v => v.Id == sourceVersionId).Select(v => (Guid?)v.CorpusId).FirstOrDefaultAsync(ct);
 
     // ── Bulk sign-off ────────────────────────────────────────────────────
 
@@ -357,6 +370,14 @@ public sealed class SpecReviewService
         if (specIds.Count > MaxBulkSpecs)
             return (null, new(400, "spec.bulk.too_many", $"At most {MaxBulkSpecs} specs can be signed in one bulk sign-off; this asked for {specIds.Count}."));
 
+        Guid? bulkCorpus = null;
+        Astra.Api.Workflow.ProjectWorkflow? bulkBefore = null;
+        if (_narrator is not null)
+        {
+            var firstVersion = await _db.Specs.AsNoTracking().Where(s => s.Id == specIds[0]).Select(s => (Guid?)s.SourceVersionId).FirstOrDefaultAsync(ct);
+            bulkCorpus = firstVersion is { } fv ? await CorpusOfVersionAsync(fv, ct) : null;
+            bulkBefore = await _narrator.CaptureAsync(bulkCorpus, ct);
+        }
         var items = new List<BulkItem>();
         int signed = 0, skipped = 0, accepted = 0;
         foreach (var specId in specIds.Distinct())
@@ -396,6 +417,7 @@ public sealed class SpecReviewService
             "spec.bulk_signed", "spec", specIds[0], persona,
             new { specs = specIds.Count, signed, skipped, claimsAccepted = accepted, items = items.Select(i => new { i.SpecId, i.Routine, i.Outcome, i.Accepted, i.Reason }) },
             ctx, ct);
+        if (signed > 0) _narrator?.NarrateAfter(bulkCorpus, bulkBefore);
         return (new BulkOutcome(signed, skipped, accepted, items), null);
     }
 

@@ -44,3 +44,46 @@ public sealed class WorkflowDeferral
     public DateTimeOffset DeferredAt { get; set; }
     public DateTimeOffset? LiftedAt { get; set; }
 }
+
+/// <summary>
+/// An SME's or Admin's review of a code unit's equivalence differences (<c>equivalence_reviews</c>, W3): the latest
+/// EQUIVALENCE run of the unit's latest generated code FAILED, and a person recorded whether the difference is an
+/// accepted deviation (with the reason, e.g. "Spring MVC shape; data and session effects match") or must be fixed. A
+/// review applies to the run it names (<see cref="ValidationRunId"/>): a newer failing run is unreviewed again.
+/// Append-only; the latest review per unit and run is the one that counts.
+/// </summary>
+public sealed class EquivalenceReview
+{
+    public Guid Id { get; set; }
+    public Guid CorpusId { get; set; }
+    public Guid SubroutineId { get; set; }
+    /// <summary>The EQUIVALENCE validation run reviewed.</summary>
+    public Guid? ValidationRunId { get; set; }
+    /// <summary>accepted | must_fix.</summary>
+    public string Verdict { get; set; } = "accepted";
+    public string Reason { get; set; } = "";
+    public string ReviewedBy { get; set; } = "";
+    public string ReviewedByPersona { get; set; } = "";
+    public DateTimeOffset ReviewedAt { get; set; }
+}
+
+/// <summary>
+/// A standing override an Admin grants on a project (<c>workflow_override_grants</c>, W3): while it is active (not
+/// revoked, not expired) the workflow guard lets an out-of-order step of the named action — or of every action —
+/// through for whoever is allowed to run it (the Engineer-only build steps included), and writes a
+/// <c>workflow.override</c> audit row citing the grant each time.
+/// </summary>
+public sealed class WorkflowOverrideGrant
+{
+    public Guid Id { get; set; }
+    public Guid CorpusId { get; set; }
+    /// <summary>"all", or a guarded action key (see <c>WorkflowGrants.NormaliseAction</c>).</summary>
+    public string Action { get; set; } = "all";
+    public string Reason { get; set; } = "";
+    public string GrantedBy { get; set; } = "";
+    public string GrantedByPersona { get; set; } = "";
+    public DateTimeOffset GrantedAt { get; set; }
+    public DateTimeOffset ExpiresAt { get; set; }
+    public DateTimeOffset? RevokedAt { get; set; }
+    public string? RevokedBy { get; set; }
+}

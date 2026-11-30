@@ -43,6 +43,7 @@ public sealed class MigrationPlanner
     private readonly ILogger<MigrationPlanner> _log;
     private readonly IReadOnlyDictionary<string, IPlanStrategy> _strategiesByName;
     private readonly Workflow.WorkflowGuard? _guard;
+    private readonly Workflow.WorkflowNarrator? _narrator;
 
     public MigrationPlanner(
         AppDbContext db,
@@ -50,9 +51,11 @@ public sealed class MigrationPlanner
         IAuditLogger audit,
         IEnumerable<IPlanStrategy> strategies,
         ILogger<MigrationPlanner> log,
-        Workflow.WorkflowGuard? guard = null)
+        Workflow.WorkflowGuard? guard = null,
+        Workflow.WorkflowNarrator? narrator = null)
     {
         _guard = guard;
+        _narrator = narrator;
         _db = db;
         _graphBuilder = graphBuilder;
         _audit = audit;
@@ -97,6 +100,24 @@ public sealed class MigrationPlanner
 
         var waveAssignments = strategy.AssignWaves(graph, strategyOptionsJson);
 
+        // W3: the Admin's decision scope (modules / units) limits what the plan takes in. The code units left out are
+        // counted in the summary and the audit row, not dropped without a word; empty waves are removed.
+        var decisionRow = await _db.ProjectDecisions.AsNoTracking()
+            .Where(d => d.CorpusId == corpusId && d.SupersededAt == null)
+            .OrderByDescending(d => d.DecidedAt).FirstOrDefaultAsync(ct);
+        var decision = decisionRow is null ? null : Workflow.ProjectWorkflowService.ToDecision(decisionRow);
+        var outOfScope = 0;
+        if (decision is { ScopeKind: not "all" })
+        {
+            var pathOf = graph.Nodes.GroupBy(n => n.Id).ToDictionary(g => g.Key, g => g.First().SourcePath);
+            var filtered = waveAssignments
+                .Select(w => (IReadOnlyList<Guid>)w.Where(id => Workflow.WorkflowScopeRules.InScope(decision, id, pathOf.GetValueOrDefault(id))).ToList())
+                .ToList();
+            outOfScope = waveAssignments.Sum(w => w.Count) - filtered.Sum(w => w.Count);
+            waveAssignments = filtered.Where(w => w.Count > 0).ToList();
+        }
+        var inScope = waveAssignments.Sum(w => w.Count);
+
         var plan = new MigrationPlan
         {
             Id = Guid.NewGuid(),
@@ -105,9 +126,10 @@ public sealed class MigrationPlanner
             Status = "draft",
             StrategyName = strategy.Name,
             StrategyOptionsJson = string.IsNullOrWhiteSpace(strategyOptionsJson) ? "{}" : strategyOptionsJson,
-            TotalRoutines = graph.Nodes.Count,
+            TotalRoutines = decision is { ScopeKind: not "all" } ? inScope : graph.Nodes.Count,
             TotalWaves = waveAssignments.Count,
-            Summary = BuildSummary(waveAssignments.Count, graph.Nodes.Count, graph.Stats.CyclicSccCount, strategy.Name),
+            Summary = BuildSummary(waveAssignments.Count, decision is { ScopeKind: not "all" } ? inScope : graph.Nodes.Count, graph.Stats.CyclicSccCount, strategy.Name)
+                + (outOfScope > 0 ? $" {outOfScope} code unit{(outOfScope == 1 ? " is" : "s are")} outside the decision's scope ({decision!.Label}) and left out." : ""),
             GeneratedBy = actor?.DisplayName,
             CreatedAt = DateTimeOffset.UtcNow,
         };
@@ -138,6 +160,8 @@ public sealed class MigrationPlanner
                 strategyName,
                 totalRoutines = plan.TotalRoutines,
                 totalWaves = plan.TotalWaves,
+                outOfScope,
+                scope = decision?.Label,
             },
             ct: ct);
         _log.LogInformation(
@@ -163,6 +187,8 @@ public sealed class MigrationPlanner
             if (verdict.Blocks) throw new Workflow.WorkflowRefusedException(verdict);
         }
 
+        // W3: the workflow before the approval, to narrate the Plan gate being met.
+        var before = _narrator is null ? null : await _narrator.CaptureAsync(plan.CorpusId, ct);
         var now = DateTimeOffset.UtcNow;
         // Archive any existing approved plan for the same (corpus, version).
         var prior = await _db.MigrationPlans
@@ -190,6 +216,7 @@ public sealed class MigrationPlanner
                 supersededPlanIds = prior.Select(p => p.Id).ToArray(),
             },
             ct: ct);
+        _narrator?.NarrateAfter(plan.CorpusId, before);
         return plan;
     }
 

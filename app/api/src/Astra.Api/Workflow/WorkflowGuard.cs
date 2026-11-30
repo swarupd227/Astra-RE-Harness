@@ -42,6 +42,9 @@ public sealed record GuardDecision(
     /// <summary>An Admin overrode a refusal: the step goes ahead and a <c>workflow.override</c> audit row is written.</summary>
     public bool Overridden { get; init; }
     public string? OverrideReason { get; init; }
+    /// <summary>W3: the standing override (grant) that let the step through; null for a per-request Admin override.</summary>
+    public Guid? GrantId { get; init; }
+    public string? GrantedBy { get; init; }
     /// <summary>The gate a refusal or an override is about (the refusal code before any override handling).</summary>
     public string? GateCode { get; init; }
     /// <summary>409 for an out-of-order step, 403 for an override by someone who is not an Admin.</summary>
@@ -170,7 +173,7 @@ public sealed class WorkflowGuard
     {
         var workflow = ProjectWorkflowDeriver.Derive(snapshot);
         var decision = Resolve(Decide(snapshot, workflow, request), snapshot.EnforceGlobal, snapshot.EnforceProject,
-            request.OverrideReason, actor?.Persona);
+            request.OverrideReason, actor?.Persona, snapshot.Grants);
 
         if (decision.Allowed && !decision.Overridden)
         {
@@ -180,8 +183,8 @@ public sealed class WorkflowGuard
 
         if (decision.Overridden)
             _logger.LogWarning(
-                "Workflow guard: {Actor} overrode {Gate} for {Action} on corpus {CorpusId} — reason: {Reason}",
-                actor?.DisplayName, decision.GateCode, request.Action, corpusId, decision.OverrideReason);
+                "Workflow guard: {Actor} overrode {Gate} for {Action} on corpus {CorpusId} — reason: {Reason} (grant {Grant})",
+                actor?.DisplayName, decision.GateCode, request.Action, corpusId, decision.OverrideReason, decision.GrantId);
         else
             _logger.LogWarning(
                 "Workflow guard refused {Action} on corpus {CorpusId}: {Code} — {Reason} Next step: {NextStep} (phase {Phase}, {Mode})",
@@ -200,6 +203,9 @@ public sealed class WorkflowGuard
                     units = request.UnitIds?.Count ?? 0,
                     waveId = request.WaveId,
                     pathPrefix = request.PathPrefix,
+                    grantId = decision.GrantId,
+                    grantedBy = decision.GrantedBy,
+                    viaGrant = decision.GrantId is not null,
                 }, ct: ct);
             else
                 await audit.LogAsync(RefusedEvent, "corpus", corpusId, actor, new
@@ -236,11 +242,24 @@ public sealed class WorkflowGuard
     /// the global switch and the project's setting are both on. An enforced refusal with an override reason goes ahead
     /// when the actor is an Admin (<see cref="GuardDecision.Overridden"/>), and is refused with 403 otherwise.
     /// </summary>
-    public static GuardDecision Resolve(GuardDecision d, bool enforceGlobal, bool enforceProject, string? overrideReason, Persona? persona)
+    /// <remarks>
+    /// W3: an active standing override (<paramref name="grants"/>) that covers the action lets an enforced refusal
+    /// through for whoever runs the step (persona rules still apply first, so the Engineer-only build steps stay the
+    /// Engineer's), citing the grant; it wins over a per-request override reason.
+    /// </remarks>
+    public static GuardDecision Resolve(GuardDecision d, bool enforceGlobal, bool enforceProject, string? overrideReason, Persona? persona,
+        IReadOnlyList<WorkflowGrant>? grants = null)
     {
         if (d.Allowed) return d;
         var refused = d with { GateCode = d.Code, Enforced = enforceGlobal && enforceProject };
         if (!refused.Enforced) return refused;
+        if (grants is { Count: > 0 } && Enum.TryParse<WorkflowAction>(d.Action, out var action)
+            && WorkflowGrants.Covering(grants, action) is { } grant)
+            return refused with
+            {
+                Allowed = true, Overridden = true, OverrideReason = grant.Reason, Code = "workflow.overridden",
+                GrantId = grant.Id, GrantedBy = grant.GrantedBy,
+            };
         var reason = WorkflowOverrides.Normalise(overrideReason);
         if (reason is null) return refused;
         if (persona != Persona.Admin)
@@ -322,21 +341,31 @@ public sealed class WorkflowGuard
     private static GuardDecision CheckUnits(WorkflowSnapshot s, ProjectWorkflow wf, GuardRequest request, bool specify)
     {
         var action = request.Action;
-        var plan = s.Plan!; // RequireGates(Plan) has passed: the plan is approved.
+        var full = s.Plan!; // RequireGates(Plan) has passed: the plan is approved.
+        var plan = ProjectWorkflowDeriver.EffectivePlan(s)!; // the waves without the units outside the decision's scope
         var waveOf = new Dictionary<Guid, int>();
         foreach (var w in plan.Waves)
             foreach (var id in w.UnitIds)
                 waveOf.TryAdd(id, w.Number);
+        var planned = full.Waves.SelectMany(w => w.UnitIds).ToHashSet();
 
         var units = request.UnitIds ?? Array.Empty<Guid>();
         if (request.WaveId is { } waveId && plan.Waves.FirstOrDefault(w => w.Id == waveId) is { } asked && units.Count == 0)
             units = asked.UnitIds;
         if (units.Count == 0) return GuardDecision.Allow(action, wf.CurrentPhase, "no code units named");
 
-        var outside = units.Count(id => !waveOf.ContainsKey(id));
+        var outside = units.Count(id => !planned.Contains(id));
         if (outside > 0)
             return new GuardDecision(false, action.ToString(), "workflow.unit_outside_plan",
                 $"{Plural(outside, "code unit")} {(outside == 1 ? "is" : "are")} in no wave of the approved plan; work outside the waves needs an override.",
+                wf.NextAction, wf.CurrentPhase);
+
+        // W3: the decision's scope (modules / units) limits what the waves take in.
+        var outOfScope = units.Count(id => s.OutOfScope.Contains(id));
+        if (outOfScope > 0)
+            return new GuardDecision(false, action.ToString(), "workflow.unit_out_of_scope",
+                $"{Plural(outOfScope, "code unit")} {(outOfScope == 1 ? "is" : "are")} outside the decision's scope ({s.Decision?.Label ?? "the recorded scope"}); "
+                + "record a wider decision, or run it with an override.",
                 wf.NextAction, wf.CurrentPhase);
 
         if (wf.Scope.Kind == "complete") return GuardDecision.Allow(action, wf.CurrentPhase, "every wave is verified");
@@ -349,6 +378,16 @@ public sealed class WorkflowGuard
             var why = open is null ? $"wave {current} is not verified" : WaveGap(open, current);
             return new GuardDecision(false, action.ToString(), "workflow.wave_not_open",
                 $"Wave {maxWave} can't start: {why}.", wf.NextAction, wf.CurrentPhase);
+        }
+        // W3: runs go in wave order — an ad-hoc list reaching back into a wave that has already passed Verify reopens it.
+        var minWave = units.Min(id => waveOf[id]);
+        if (minWave < current)
+        {
+            var earlier = units.Count(id => waveOf[id] < current);
+            return new GuardDecision(false, action.ToString(), "workflow.outside_current_wave",
+                $"{Plural(earlier, "code unit")} {(earlier == 1 ? "is" : "are")} in wave {minWave}, which has passed Verify; the current wave is {current}. "
+                + "Work on a verified wave reopens it and needs an override.",
+                wf.NextAction, wf.CurrentPhase);
         }
 
         // Building the current wave waits for every unit in it to be signed.

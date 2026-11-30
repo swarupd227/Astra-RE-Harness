@@ -32,6 +32,7 @@ public static class WorkEndpoints
 
             IReadOnlyList<(Guid, int)> routines;
             Guid? waveId = null;
+            IReadOnlyList<string>? notes = null;
             string kind, label;
             if (body.RoutineIds is { Length: > 0 })
             {
@@ -44,6 +45,7 @@ public static class WorkEndpoints
                 var (selection, error) = await work.SelectWaveAsync(corpus.Id, body.Wave, body.AllWaves, stages, ct);
                 if (error is not null) return Error(error);
                 routines = selection!.Routines;
+                notes = selection.Notes;
                 waveId = selection.Waves.Count == 1 ? selection.Waves[0].Id : null;
                 kind = "wave";
                 label = body.AllWaves ? $"All waves · {corpus.Name}" : $"Wave {selection.Waves[0].WaveNumber} · {corpus.Name}";
@@ -51,7 +53,7 @@ public static class WorkEndpoints
 
             var (run, preview, startError) = await work.StartAsync(new WorkRunRequest(
                 kind, corpus.Id, routines, stages, label, body.TargetStack, body.BudgetUsd, body.Caps, body.ConversationId, waveId, body.Regenerate,
-                Astra.Api.Workflow.WorkflowOverrides.Reason(http, body.Override)), actor, ct);
+                Astra.Api.Workflow.WorkflowOverrides.Reason(http, body.Override), notes), actor, ct);
             if (startError is not null) return Error(startError);
             return Results.Accepted($"/api/v1/work-runs/{run!.Id}", new
             {

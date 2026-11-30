@@ -118,6 +118,9 @@ public static class ProjectDecisionRules
 public sealed class ProjectDecisionService
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private readonly WorkflowNarrator? _narrator;
+
+    public ProjectDecisionService(WorkflowNarrator? narrator = null) => _narrator = narrator;
 
     public async Task<(ProjectDecision? Decision, WorkflowError? Error)> RecordAsync(
         AppDbContext db, Guid corpusId, DecisionInput input, DevPersonaContext actor, IAuditLogger audit, HttpContext? http, CancellationToken ct)
@@ -150,6 +153,7 @@ public sealed class ProjectDecisionService
             scope = ids.Select(i => i.ToString()).ToList();
         }
 
+        var before = _narrator is null ? null : await _narrator.CaptureAsync(corpusId, ct);
         var now = DateTimeOffset.UtcNow;
         var previous = await db.ProjectDecisions.Where(d => d.CorpusId == corpusId && d.SupersededAt == null).ToListAsync(ct);
         var version = (await db.ProjectDecisions.Where(d => d.CorpusId == corpusId).MaxAsync(d => (int?)d.Version, ct) ?? 0) + 1;
@@ -192,6 +196,7 @@ public sealed class ProjectDecisionService
             rationale = row.Rationale,
             superseded = previous.Select(p => p.Id),
         }, http, ct);
+        _narrator?.NarrateAfter(corpusId, before);
         return (row, null);
     }
 
@@ -222,6 +227,7 @@ public sealed class ProjectDecisionService
             return (0, Array.Empty<string>(), new(StatusCodes.Status400BadRequest, "routine.not_found",
                 $"No code unit of {corpus.Name} matches: {string.Join(", ", unknown.Take(10))}."));
 
+        var before = _narrator is null ? null : await _narrator.CaptureAsync(corpusId, ct);
         var now = DateTimeOffset.UtcNow;
         var text = reason!.Trim();
         foreach (var old in await db.WorkflowDeferrals.Where(d => d.CorpusId == corpusId && d.LiftedAt == null && ids.Contains(d.SubroutineId)).ToListAsync(ct))
@@ -239,6 +245,7 @@ public sealed class ProjectDecisionService
         await db.SaveChangesAsync(ct);
         var names = await db.Subroutines.AsNoTracking().Where(s => ids.Contains(s.Id)).Select(s => s.Name).ToListAsync(ct);
         await audit.LogAsync("workflow.units_deferred", "corpus", corpusId, actor, new { units = ids, names, reason = text }, http, ct);
+        _narrator?.NarrateAfter(corpusId, before);
         return (ids.Count, names, null);
     }
 

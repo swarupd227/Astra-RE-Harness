@@ -364,6 +364,9 @@ builder.Services.AddSingleton<Astra.Api.Assembly.AssemblyEquivalenceService>();
 builder.Services.AddSingleton<Astra.Api.Workflow.ProjectWorkflowService>();
 builder.Services.AddSingleton<Astra.Api.Workflow.WorkflowGuard>();
 builder.Services.AddSingleton<Astra.Api.Workflow.ProjectDecisionService>();
+// Guided workflow W3: equivalence reviews and standing overrides; narration of workflow changes into the project's thread.
+builder.Services.AddSingleton<Astra.Api.Workflow.WorkflowRecordsService>();
+builder.Services.AddSingleton<Astra.Api.Workflow.WorkflowNarrator>();
 builder.Services.AddScoped<Astra.Api.Validation.GoldenDatasetScorer>();
 builder.Services.AddHttpClient("gfortran");
 builder.Services.AddScoped<Astra.Api.Validation.GfortranClient>();
@@ -1326,6 +1329,36 @@ using (var scope = app.Services.CreateScope())
                 lifted_at           timestamptz  NULL
             );
             CREATE INDEX IF NOT EXISTS "IX_workflow_deferrals_corpus_id_subroutine_id" ON workflow_deferrals (corpus_id, subroutine_id);
+            """);
+
+        // Guided workflow W3 — SME/Admin reviews of a code unit's equivalence differences (accepted deviation / must fix,
+        // per EQUIVALENCE run) and the Admin's standing overrides (an action or "all", with a reason and an expiry).
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS equivalence_reviews (
+                id                  uuid         PRIMARY KEY,
+                corpus_id           uuid         NOT NULL,
+                subroutine_id       uuid         NOT NULL,
+                validation_run_id   uuid         NULL,
+                verdict             varchar(16)  NOT NULL,
+                reason              text         NOT NULL,
+                reviewed_by         varchar(160) NOT NULL,
+                reviewed_by_persona varchar(32)  NOT NULL,
+                reviewed_at         timestamptz  NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS "IX_equivalence_reviews_corpus_id_subroutine_id" ON equivalence_reviews (corpus_id, subroutine_id);
+            CREATE TABLE IF NOT EXISTS workflow_override_grants (
+                id                 uuid         PRIMARY KEY,
+                corpus_id          uuid         NOT NULL,
+                action             varchar(32)  NOT NULL,
+                reason             text         NOT NULL,
+                granted_by         varchar(160) NOT NULL,
+                granted_by_persona varchar(32)  NOT NULL,
+                granted_at         timestamptz  NOT NULL,
+                expires_at         timestamptz  NOT NULL,
+                revoked_at         timestamptz  NULL,
+                revoked_by         varchar(160) NULL
+            );
+            CREATE INDEX IF NOT EXISTS "IX_workflow_override_grants_corpus_id" ON workflow_override_grants (corpus_id);
             """);
 
         // Phase 14.0 — merge any already-approved (PRODUCTION) archetype

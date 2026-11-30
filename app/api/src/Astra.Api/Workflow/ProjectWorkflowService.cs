@@ -42,7 +42,7 @@ public sealed class ProjectWorkflowService
                 from s in db.Subroutines.AsNoTracking()
                 join f in db.SourceFiles.AsNoTracking() on s.SourceFileId equals f.Id
                 where f.SourceVersionId == versionId
-                select new { s.Id, s.Name, s.SourceLanguage }).ToListAsync(ct)
+                select new { s.Id, s.Name, s.SourceLanguage, f.RelativePath }).ToListAsync(ct)
             : new();
         var subIds = subs.Select(s => s.Id).ToList();
         var language = subs.GroupBy(s => s.SourceLanguage).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault();
@@ -60,17 +60,29 @@ public sealed class ProjectWorkflowService
         var scaffoldIds = latestScaffold.Values.ToList();
         var runs = scaffoldIds.Count == 0 ? new() : await db.ValidationRuns.AsNoTracking()
             .Where(r => scaffoldIds.Contains(r.ScaffoldId) && Stages.Contains(r.Stage))
-            .Select(r => new { r.ScaffoldId, r.Stage, r.Status, r.StartedAt }).ToListAsync(ct);
-        var latestRun = runs.GroupBy(r => (r.ScaffoldId, r.Stage))
-            .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.StartedAt).First().Status);
+            .Select(r => new { r.Id, r.ScaffoldId, r.Stage, r.Status, r.StartedAt }).ToListAsync(ct);
+        var latestRunRow = runs.GroupBy(r => (r.ScaffoldId, r.Stage))
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.StartedAt).First());
+        var latestRun = latestRunRow.ToDictionary(kv => kv.Key, kv => kv.Value.Status);
+
+        // W3: the latest review per (unit, EQUIVALENCE run); it counts only for the run it names.
+        var reviewRows = await db.EquivalenceReviews.AsNoTracking()
+            .Where(r => r.CorpusId == corpusId && r.ValidationRunId != null)
+            .Select(r => new { r.SubroutineId, r.ValidationRunId, r.Verdict, r.ReviewedAt }).ToListAsync(ct);
+        var reviewOf = reviewRows.GroupBy(r => (r.SubroutineId, r.ValidationRunId!.Value))
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.ReviewedAt).First().Verdict);
 
         var nameById = subs.ToDictionary(s => s.Id, s => s.Name);
         var units = latestSpec.Values.Select(sp =>
         {
             var scaffold = latestScaffold.TryGetValue(sp.Id, out var sid) ? sid : (Guid?)null;
             string? Gate(string stage) => scaffold is { } id && latestRun.TryGetValue((id, stage), out var st) ? st : null;
+            string? review = null;
+            if (scaffold is { } scId && latestRunRow.TryGetValue((scId, "EQUIVALENCE"), out var eq) && eq.Status == "FAILED"
+                && reviewOf.TryGetValue((sp.SubroutineId, eq.Id), out var verdict))
+                review = verdict;
             return new WorkflowUnit(sp.SubroutineId, nameById.GetValueOrDefault(sp.SubroutineId, ""), sp.State, scaffold is not null,
-                Gate("COMPILE"), Gate("TEST_PACK"), Gate("EQUIVALENCE"));
+                Gate("COMPILE"), Gate("TEST_PACK"), Gate("EQUIVALENCE"), review);
         }).ToList();
 
         var patternRun = await db.PatternAnalysisRuns.AsNoTracking()
@@ -112,6 +124,22 @@ public sealed class ProjectWorkflowService
                 .Select(d => new { d.SubroutineId, d.Reason }).ToListAsync(ct))
             .Where(d => subIdSet.Contains(d.SubroutineId))
             .GroupBy(d => d.SubroutineId).ToDictionary(g => g.Key, g => g.Last().Reason);
+
+        // W3: the decision's scope against the plan's waves, and the standing overrides active now.
+        var decision = decisionRow is null ? null : ToDecision(decisionRow);
+        var outOfScope = new HashSet<Guid>();
+        if (decision is { ScopeKind: not "all" } && planSnap is not null)
+        {
+            var pathById = subs.ToDictionary(x => x.Id, x => x.RelativePath);
+            foreach (var id in planSnap.Waves.SelectMany(w => w.UnitIds).Distinct())
+                if (!WorkflowScopeRules.InScope(decision, id, pathById.GetValueOrDefault(id)))
+                    outOfScope.Add(id);
+        }
+        var now = DateTimeOffset.UtcNow;
+        var grants = (await db.WorkflowOverrideGrants.AsNoTracking()
+                .Where(g => g.CorpusId == corpusId && g.RevokedAt == null && g.ExpiresAt > now)
+                .OrderByDescending(g => g.GrantedAt).ToListAsync(ct))
+            .Select(WorkflowGrants.ToGrant).ToList();
 
         var overrides = await db.AuditEvents.AsNoTracking()
             .CountAsync(e => e.TargetType == "corpus" && e.TargetId == corpusId && e.EventType == WorkflowGuard.OverrideEvent, ct);
@@ -161,11 +189,36 @@ public sealed class ProjectWorkflowService
             ThresholdPercent = settings.Workflow?.PassThresholdPercent ?? WorkflowSettings.DefaultPassThresholdPercent,
             EnforceGlobal = Enforce,
             EnforceProject = settings.Workflow?.Enforce ?? false,
-            Decision = decisionRow is null ? null : ToDecision(decisionRow),
+            Decision = decision,
             Deferred = deferred,
             OverrideCount = overrides,
             Templates = templates,
+            OutOfScope = outOfScope,
+            Grants = grants,
         };
+    }
+
+    /// <summary>The latest EQUIVALENCE run (id and status) of each unit's latest generated code, as the flow board reads it.</summary>
+    public static async Task<Dictionary<Guid, (Guid RunId, string Status)>> LatestEquivalenceRunsAsync(
+        AppDbContext db, IReadOnlyCollection<Guid> unitIds, CancellationToken ct)
+    {
+        var result = new Dictionary<Guid, (Guid, string)>();
+        if (unitIds.Count == 0) return result;
+        var specs = await db.Specs.AsNoTracking().Where(sp => unitIds.Contains(sp.SubroutineId))
+            .Select(sp => new { sp.Id, sp.SubroutineId, sp.UpdatedAt }).ToListAsync(ct);
+        var latestSpec = specs.GroupBy(sp => sp.SubroutineId).ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.UpdatedAt).First().Id);
+        var specIds = latestSpec.Values.ToList();
+        var scaffolds = await db.Scaffolds.AsNoTracking().Where(sc => specIds.Contains(sc.SpecId))
+            .Select(sc => new { sc.Id, sc.SpecId, sc.GeneratedAt }).ToListAsync(ct);
+        var latestScaffold = scaffolds.GroupBy(sc => sc.SpecId).ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.GeneratedAt).First().Id);
+        var scaffoldIds = latestScaffold.Values.ToList();
+        var runs = await db.ValidationRuns.AsNoTracking().Where(r => scaffoldIds.Contains(r.ScaffoldId) && r.Stage == "EQUIVALENCE")
+            .Select(r => new { r.Id, r.ScaffoldId, r.Status, r.StartedAt }).ToListAsync(ct);
+        var latestRun = runs.GroupBy(r => r.ScaffoldId).ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.StartedAt).First());
+        foreach (var (unit, spec) in latestSpec)
+            if (latestScaffold.TryGetValue(spec, out var sc) && latestRun.TryGetValue(sc, out var run))
+                result[unit] = (run.Id, run.Status);
+        return result;
     }
 
     public static WorkflowDecision ToDecision(Persistence.Entities.ProjectDecision d) =>

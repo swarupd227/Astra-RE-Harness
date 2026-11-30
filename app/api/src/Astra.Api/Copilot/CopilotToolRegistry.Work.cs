@@ -56,7 +56,7 @@ public sealed partial class CopilotToolRegistry
             Agent = "planning",
             Mutating = true,
             AllowedPersonas = Builders,
-            Description = "Execute a wave of the APPROVED migration plan with many agents in parallel: for each routine draft the spec, wait for SME sign-off (agents never sign), then generate code, compile it and run the test pack. Omit wave for the next wave that has work; allWaves=true for the whole plan, leaves first. One confirmation covers the batch; progress is narrated and can be paused, cancelled or retried. Engineer only.",
+            Description = "Execute a wave of the APPROVED migration plan with many agents in parallel: for each routine draft the spec, wait for SME sign-off (agents never sign), then generate code, compile it and run the test pack. Omit wave for the guided workflow's current wave (the lowest wave not yet through Verify; later waves unlock only when it passes — 'run the next wave'); allWaves=true for the whole plan, leaves first. Code units outside the decision's scope are left out and named. One confirmation covers the batch; progress is narrated and can be paused, cancelled or retried. Engineer only.",
             InputSchema = Obj(
                 ("corpusId", Str("Programme id or name. Optional in a programme thread.")),
                 ("wave", Int("Wave number. Optional.")),
@@ -285,7 +285,7 @@ public sealed partial class CopilotToolRegistry
         var label = all ? $"All waves · {corpus.Name}" : $"Wave {selection!.Waves[0].WaveNumber} · {corpus.Name}";
         return (new WorkRunRequest("wave", corpus.Id, selection!.Routines, stages, label,
             Read(input, "targetStack"), ReadMoney(input, "budgetUsd"), ReadCaps(input), ctx.ConversationId,
-            selection.Waves.Count == 1 ? selection.Waves[0].Id : null), null);
+            selection.Waves.Count == 1 ? selection.Waves[0].Id : null, Notes: selection.Notes), null);
     }
 
     private static Task<(WorkRunRequest?, ToolResult?)> BuildExtractRequestAsync(JsonElement input, ToolContext ctx) =>

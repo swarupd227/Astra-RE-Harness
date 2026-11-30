@@ -81,6 +81,70 @@ function GateChecks({ checks }: { checks: Props[] }) {
   );
 }
 
+const GRANT_COVERS: Record<string, string> = {
+  all: 'every out-of-order step',
+  specs: 'spec drafting',
+  plan: 'plan generation and approval',
+  StartWorkRun: 'wave and work runs',
+  GenerateScaffold: 'code generation',
+  StartAssembly: 'assemblies',
+};
+
+/**
+ * The current wave (W3): which wave of the plan is open, what unlocks the next one, and the equivalence differences
+ * still to review in it.
+ */
+function WaveLine({ workflow }: { workflow: Props }) {
+  if (!workflow.wave) return null;
+  const w = obj(workflow.wave);
+  const complete = str(w.status) === 'complete';
+  const unreviewed = num(w.equivalenceUnreviewed);
+  const mustFix = num(w.equivalenceMustFix);
+  const accepted = num(w.equivalenceAccepted);
+  const names = arr(w.unreviewedUnits).map((n) => String(n));
+  return (
+    <div className="space-y-0.5 text-micro text-ink-secondary" data-testid="project-workflow-wave" data-wave={num(w.number)} data-wave-status={str(w.status)}>
+      <p>
+        <span className="font-medium text-ink-primary">
+          {complete ? `Every wave verified (${num(w.of)})` : `Wave ${num(w.number)} of ${num(w.of)} open`}
+        </span>
+        {!complete && (
+          <span data-testid="project-workflow-unlock" className="text-ink-tertiary">
+            {' '}
+            — {str(w.unlock) || 'the last wave of the plan'}
+          </span>
+        )}
+      </p>
+      {!complete && (unreviewed > 0 || mustFix > 0 || accepted > 0) && (
+        <p data-testid="project-workflow-equivalence" data-unreviewed={unreviewed} data-must-fix={mustFix} data-accepted={accepted}>
+          <span className={unreviewed > 0 ? 'text-status-warn' : 'text-ink-secondary'}>
+            {unreviewed === 1 ? '1 equivalence difference not reviewed' : `${unreviewed} equivalence differences not reviewed`}
+          </span>
+          {names.length > 0 && <span className="font-mono text-ink-tertiary"> ({names.slice(0, 5).join(', ')}{names.length > 5 ? ', …' : ''})</span>}
+          {' · '}
+          {mustFix} must fix · {accepted === 1 ? '1 accepted deviation' : `${accepted} accepted deviations`}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The Admin's standing overrides that are active now (W3). */
+function ActiveGrants({ workflow }: { workflow: Props }) {
+  const grants = arr(workflow.activeGrants).map(obj);
+  if (grants.length === 0) return null;
+  return (
+    <ul className="space-y-0.5 text-micro text-ink-secondary" data-testid="project-workflow-grants" data-count={grants.length}>
+      {grants.map((g) => (
+        <li key={str(g.id)} data-testid="project-workflow-grant" data-action={str(g.action)}>
+          <span className="font-medium text-status-warn">Standing override</span> for {GRANT_COVERS[str(g.action)] ?? str(g.action)} until{' '}
+          {str(g.expiresAt).slice(0, 16).replace('T', ' ')} UTC — {str(g.grantedBy)}: <span className="text-ink-tertiary">{str(g.reason)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /**
  * The workflow's own records (W2): the Admin's decision, how many times the workflow was overridden, how many code
  * units are deferred, and whether the guard blocks on this project or only logs.
@@ -174,7 +238,11 @@ export function WorkflowView({
         {size !== 'page' && <GateChecks checks={arr(gate.checks).map(obj)} />}
       </div>
 
+      <WaveLine workflow={workflow} />
+
       <WorkflowRecords workflow={workflow} />
+
+      <ActiveGrants workflow={workflow} />
 
       {outside && (
         <div className="rounded-md border border-status-warn/40 bg-status-warn/10 px-2.5 py-1.5 text-micro text-ink-secondary" data-testid="project-workflow-outside">
@@ -228,8 +296,16 @@ export function WorkflowView({
                   <span className="font-mono text-ink-primary">Wave {num(w.number)}</span>
                   <span>
                     {num(w.signed)} of {num(w.units)} signed · {num(w.passing)} passing
+                    {num(w.equivalenceUnreviewed) > 0 ? ` · ${num(w.equivalenceUnreviewed)} equivalence not reviewed` : ''}
+                    {num(w.outOfScope) > 0 ? ` · ${num(w.outOfScope)} outside the scope` : ''}
                   </span>
-                  {bool(w.verified) && <span className="text-status-ok">verified</span>}
+                  {bool(w.verified) ? (
+                    <span className="text-status-ok">verified</span>
+                  ) : bool(w.unlocked) ? (
+                    <span className="text-ink-primary" data-testid="project-workflow-wave-unlocked">unlocked</span>
+                  ) : (
+                    <span className="text-ink-tertiary" data-testid="project-workflow-wave-locked">locked</span>
+                  )}
                 </li>
               ))}
             </ul>

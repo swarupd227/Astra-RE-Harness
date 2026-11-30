@@ -24,19 +24,25 @@ public sealed class Narrator
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IHostApplicationLifetime _lifetime;
     private readonly ILogger<Narrator> _logger;
+    private readonly Astra.Api.Workflow.WorkflowNarrator? _workflow;
     private readonly ConcurrentDictionary<Guid, Tracked> _tracked = new();
 
     public sealed record Tracked(Guid RunId, Guid ConversationId, string Agent, string Kind, string Label, Guid? CorpusId, string? Persona, string? DisplayName);
 
-    public Narrator(RunEventBus bus, IServiceScopeFactory scopeFactory, IHostApplicationLifetime lifetime, ILogger<Narrator> logger)
+    public Narrator(RunEventBus bus, IServiceScopeFactory scopeFactory, IHostApplicationLifetime lifetime, ILogger<Narrator> logger,
+        Astra.Api.Workflow.WorkflowNarrator? workflow = null)
     {
+        _workflow = workflow;
         _bus = bus;
         _scopeFactory = scopeFactory;
         _lifetime = lifetime;
         _logger = logger;
     }
 
-    /// <summary>Start following a run. Idempotent per run id.</summary>
+    /// <summary>
+    /// Start following a run. Idempotent per run id. A <paramref name="conversationId"/> of <see cref="Guid.Empty"/> with a
+    /// <paramref name="corpusId"/> follows the run into the project's (programme) thread (W3: work runs queued without a thread).
+    /// </summary>
     public void Track(Guid runId, Guid conversationId, string agent, string kind, string label, Guid? corpusId = null, string? persona = null, string? displayName = null)
     {
         var t = new Tracked(runId, conversationId, agent, kind, label, corpusId, persona, displayName);
@@ -58,6 +64,22 @@ public sealed class Narrator
         var progressMilestone = 0;
         var started = DateTimeOffset.UtcNow;
         var work = new Astra.Api.Work.WorkNarration();
+        // W3: the workflow as the run starts, so its end can say what changed (a gate met, a wave unlocked) and what is next.
+        Astra.Api.Workflow.ProjectWorkflow? before = null;
+        try
+        {
+            if (t.ConversationId == Guid.Empty && t.CorpusId is { } programmeOf)
+            {
+                using var threadScope = _scopeFactory.CreateScope();
+                var thread = await threadScope.ServiceProvider.GetRequiredService<ConversationService>().EnsureProgrammeAsync(programmeOf, ct);
+                t = t with { ConversationId = thread.Id };
+            }
+            if (_workflow is not null && t.Kind != "ingest") before = await _workflow.CaptureAsync(t.CorpusId, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug(ex, "Narrator could not prepare the workflow view for run {RunId}", t.RunId);
+        }
         try
         {
             await foreach (var evt in _bus.SubscribeAsync(t.RunId, 0, ct))
@@ -134,7 +156,7 @@ public sealed class Narrator
                             var state = st.TryGetProperty("state", out var s) ? s.GetString() : null;
                             if (state is "SUCCEEDED" or "PARTIAL" or "FAILED" or "CANCELLED" or "RESUMABLE")
                             {
-                                await OnTerminalAsync(t, state, st.TryGetProperty("summary", out var sm) ? sm.GetString() : evt.Message, ct);
+                                await OnTerminalAsync(t, state, st.TryGetProperty("summary", out var sm) ? sm.GetString() : evt.Message, ct, before);
                                 _tracked.TryRemove(t.RunId, out _);
                                 return;
                             }
@@ -161,7 +183,7 @@ public sealed class Narrator
         }
     }
 
-    private async Task OnTerminalAsync(Tracked t, string state, string? summary, CancellationToken ct)
+    private async Task OnTerminalAsync(Tracked t, string state, string? summary, CancellationToken ct, Astra.Api.Workflow.ProjectWorkflow? before = null)
     {
         using var scope = _scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -394,6 +416,35 @@ public sealed class Narrator
             default:
                 markdown = $"{t.Label} {StateWord(state)}: {summary}";
                 break;
+        }
+
+        // W3: the guided workflow after the run — what changed (a gate met, a wave unlocked) and the next step. A work
+        // run's or an assembly's summary always ends with the workflow's next step; its sentence is the first chip.
+        if (_workflow is not null && t.Kind != "ingest" && t.CorpusId is not null)
+        {
+            try
+            {
+                var (after, change) = await _workflow.ObserveAsync(t.CorpusId, before, ct);
+                if (after is not null)
+                {
+                    var chip = Astra.Api.Workflow.WorkflowNarration.Chip(after);
+                    if (change is not null)
+                        markdown += "\n\n" + change.Markdown;
+                    else if (t.Kind is "work-run" or "assembly")
+                        markdown += "\n\n" + Astra.Api.Workflow.WorkflowNarration.NextStepLine(after);
+                    if (change is not null || t.Kind is "work-run" or "assembly")
+                    {
+                        suggestions.RemoveAll(x => x.Intent == chip.Intent);
+                        suggestions.Insert(0, chip);
+                    }
+                    if (change is not null)
+                        await _workflow.PostAsync(after, change, t.ConversationId, ct);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "Narrator could not add the workflow's next step for run {RunId}", t.RunId);
+            }
         }
 
         await PostAsync(t, markdown, artifacts, suggestions, ct, conversations);

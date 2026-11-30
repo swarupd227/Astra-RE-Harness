@@ -90,6 +90,123 @@ public sealed partial class CopilotToolRegistry
             },
             Execute = DeferUnitsAsync,
         });
+        _tools.Add(new CopilotTool
+        {
+            Name = "review_equivalence",
+            Agent = "validation",
+            Mutating = true,
+            AllowedPersonas = new[] { Persona.Sme, Persona.Admin },
+            Description = "Review code units' equivalence differences (the Verify gate's 'equivalence differences reviewed'): for each unit whose latest equivalence run FAILED, record either an accepted deviation (the difference is acceptable modernisation, e.g. 'Spring MVC shape; data and session effects match') or must_fix, with a reason. A unit whose latest run did not fail is reported, not reviewed. A newer failing run needs a new review. Use for 'accept the equivalence differences for `X` because …', 'mark the equivalence differences for `X` as must fix because …'. SME or Admin.",
+            InputSchema = Obj(
+                ("corpusId", Str("Programme id or name. Optional in a programme thread.")),
+                ("units", Arr("Code unit names or ids.")),
+                ("verdict", Enum("accepted", "must_fix")),
+                ("reason", Str("Why (required)."))),
+            Describe = async (input, ctx) =>
+            {
+                var corpus = await ResolveCorpusAsync(input, ctx);
+                var units = ReadArray(input, "units");
+                var verdict = EquivalenceReviewRules.NormaliseVerdict(Read(input, "verdict"));
+                var names = units.Count == 0 ? "the named code units" : string.Join(", ", units.Take(10).Select(u => $"`{u}`")) + (units.Count > 10 ? $" (+{units.Count - 10})" : "");
+                return $"record the equivalence differences of {names} in {corpus?.Name ?? "this programme"} as "
+                    + (verdict == EquivalenceReviewRules.MustFix ? "must fix (the wave cannot pass Verify until they are fixed)" : verdict is null ? $"'{Read(input, "verdict")}' (not a verdict: it will be refused)" : "an accepted deviation (counts as reviewed in the Verify gate)")
+                    + $", as {ctx.Actor.DisplayName} — reason: \"{Read(input, "reason") ?? "(none given: it will be refused)"}\"";
+            },
+            Execute = ReviewEquivalenceAsync,
+        });
+        _tools.Add(new CopilotTool
+        {
+            Name = "grant_workflow_override",
+            Agent = "programme",
+            Mutating = true,
+            AllowedPersonas = new[] { Persona.Admin },
+            Description = "Grant a standing override on the project's guided workflow: for a number of hours (default 24, at most 168) out-of-order steps of one kind — all, specs, plan, wave runs (work runs), code generation or assembly — go ahead for whoever may run them (so an Engineer's build steps, which an Admin cannot run, can be let through), and each use writes a workflow.override audit row citing this grant. Needs a reason. Use for 'grant an override for 24 hours because …', 'let the engineers run wave 3 out of order for 8 hours because …'. Admin only.",
+            InputSchema = Obj(
+                ("corpusId", Str("Programme id or name. Optional in a programme thread.")),
+                ("action", Str("all (default), specs, plan, wave runs, code generation or assembly.")),
+                ("hours", Int("How long it lasts. Default 24, at most 168.")),
+                ("reason", Str("Why (required)."))),
+            Describe = async (input, ctx) =>
+            {
+                var corpus = await ResolveCorpusAsync(input, ctx);
+                var action = WorkflowGrants.NormaliseAction(Read(input, "action"));
+                var hours = ReadInt(input, "hours") ?? WorkflowGrants.DefaultHours;
+                return $"grant a standing override on {corpus?.Name ?? "this programme"} for {(action is null ? $"'{Read(input, "action")}' (not a step the workflow orders: it will be refused)" : WorkflowGrants.Describe(action))} for {hours} hour{(hours == 1 ? "" : "s")}, as {ctx.Actor.DisplayName} — reason: \"{Read(input, "reason") ?? "(none given: it will be refused)"}\". "
+                    + "While it lasts, those steps go ahead out of order for whoever may run them, and each use is audited citing this grant.";
+            },
+            Execute = GrantOverrideAsync,
+        });
+        _tools.Add(new CopilotTool
+        {
+            Name = "revoke_workflow_override",
+            Agent = "programme",
+            Mutating = true,
+            AllowedPersonas = new[] { Persona.Admin },
+            Description = "Revoke the project's standing workflow override(s): one by id, or every active one. From then on out-of-order steps are refused again on an enforced project. Use for 'revoke the override'. Admin only.",
+            InputSchema = Obj(
+                ("corpusId", Str("Programme id or name. Optional in a programme thread.")),
+                ("grantId", Str("Grant id. Optional: every active grant."))),
+            Describe = async (input, ctx) =>
+            {
+                var corpus = await ResolveCorpusAsync(input, ctx);
+                if (corpus is null) return "revoke the standing workflow override (name the programme first)";
+                var now = DateTimeOffset.UtcNow;
+                var active = await ctx.Db.WorkflowOverrideGrants.AsNoTracking()
+                    .Where(g => g.CorpusId == corpus.Id && g.RevokedAt == null && g.ExpiresAt > now).ToListAsync(ctx.Ct);
+                if (Read(input, "grantId") is { Length: > 0 } raw && Guid.TryParse(raw, out var id)) active = active.Where(g => g.Id == id).ToList();
+                return active.Count == 0
+                    ? $"revoke the standing workflow override on {corpus.Name} (none is active: it will report that)"
+                    : $"revoke {active.Count} standing override(s) on {corpus.Name}: " + string.Join("; ", active.Select(g => $"{WorkflowGrants.Describe(g.Action)} until {g.ExpiresAt:yyyy-MM-dd HH:mm} UTC, granted by {g.GrantedBy} (\"{g.Reason}\")"))
+                        + ". Out-of-order steps are refused again from then on.";
+            },
+            Execute = RevokeOverrideAsync,
+        });
+    }
+
+    private static async Task<ToolResult> ReviewEquivalenceAsync(JsonElement input, ToolContext ctx)
+    {
+        var corpus = await ResolveCorpusAsync(input, ctx);
+        if (corpus is null) return NoCorpus(input);
+        var (outcomes, error) = await ctx.Services.GetRequiredService<WorkflowRecordsService>().ReviewEquivalenceAsync(
+            ctx.Db, corpus.Id, ReadArray(input, "units"), Read(input, "verdict"), Read(input, "reason"), ctx.Actor,
+            ctx.Services.GetRequiredService<IAuditLogger>(), null, ctx.Ct);
+        if (error is not null) return ToolResult.Failure(error.Code, error.Message, outcomes.Count > 0 ? outcomes : null);
+        var wf = await ctx.Services.GetRequiredService<ProjectWorkflowService>().GetAsync(ctx.Db, corpus.Id, ctx.Ct);
+        var reviewed = outcomes.Where(o => o.Outcome != "skipped").ToList();
+        return new ToolResult(true,
+            new { reviewed = reviewed.Select(o => new { o.Name, verdict = o.Outcome }), skipped = outcomes.Where(o => o.Outcome == "skipped").Select(o => new { o.Name, o.Reason }), reason = Read(input, "reason"), workflow = wf is null ? null : ModelPayload(wf) },
+            $"recorded {reviewed.Count} equivalence review(s) in {corpus.Name} as {(reviewed.FirstOrDefault()?.Outcome == EquivalenceReviewRules.MustFix ? "must fix" : "accepted deviations")}",
+            wf is null ? null : new[] { WorkflowArtifact(wf) });
+    }
+
+    private static async Task<ToolResult> GrantOverrideAsync(JsonElement input, ToolContext ctx)
+    {
+        var corpus = await ResolveCorpusAsync(input, ctx);
+        if (corpus is null) return NoCorpus(input);
+        var (grant, error) = await ctx.Services.GetRequiredService<WorkflowRecordsService>().GrantAsync(
+            ctx.Db, corpus.Id, Read(input, "action"), Read(input, "reason"), ReadInt(input, "hours"), ctx.Actor,
+            ctx.Services.GetRequiredService<IAuditLogger>(), null, ctx.Ct);
+        if (error is not null) return ToolResult.Failure(error.Code, error.Message);
+        var wf = await ctx.Services.GetRequiredService<ProjectWorkflowService>().GetAsync(ctx.Db, corpus.Id, ctx.Ct);
+        return new ToolResult(true,
+            new { grant = WorkflowGrants.ToGrant(grant!), covers = WorkflowGrants.Describe(grant!.Action), workflow = wf is null ? null : ModelPayload(wf) },
+            $"granted a standing override on {corpus.Name} for {WorkflowGrants.Describe(grant.Action)} until {grant.ExpiresAt:yyyy-MM-dd HH:mm} UTC",
+            wf is null ? null : new[] { WorkflowArtifact(wf) });
+    }
+
+    private static async Task<ToolResult> RevokeOverrideAsync(JsonElement input, ToolContext ctx)
+    {
+        var corpus = await ResolveCorpusAsync(input, ctx);
+        if (corpus is null) return NoCorpus(input);
+        Guid? id = Read(input, "grantId") is { Length: > 0 } raw && Guid.TryParse(raw, out var g) ? g : null;
+        var (revoked, error) = await ctx.Services.GetRequiredService<WorkflowRecordsService>().RevokeAsync(
+            ctx.Db, corpus.Id, id, ctx.Actor, ctx.Services.GetRequiredService<IAuditLogger>(), null, ctx.Ct);
+        if (error is not null) return ToolResult.Failure(error.Code, error.Message);
+        var wf = await ctx.Services.GetRequiredService<ProjectWorkflowService>().GetAsync(ctx.Db, corpus.Id, ctx.Ct);
+        return new ToolResult(true,
+            new { revoked = revoked.Select(WorkflowGrants.ToGrant), workflow = wf is null ? null : ModelPayload(wf) },
+            $"revoked {revoked.Count} standing override(s) on {corpus.Name}",
+            wf is null ? null : new[] { WorkflowArtifact(wf) });
     }
 
     /// <summary>
@@ -261,6 +378,9 @@ public sealed partial class CopilotToolRegistry
         decision = wf.Decision is { } d ? new { d.Version, d.Label, d.Rationale, d.DecidedBy, d.DecidedAt } : null,
         overrides = wf.OverrideCount,
         deferred = wf.DeferredCount,
+        activeGrants = (wf.ActiveGrants ?? Array.Empty<WorkflowGrant>()).Select(g => new { g.Id, covers = WorkflowGrants.Describe(g.Action), g.Reason, g.GrantedBy, g.ExpiresAt }),
+        outOfScope = wf.OutOfScopeCount,
+        wave = wf.Wave is { } w ? new { w.Number, of = w.Of, w.Status, w.EquivalenceUnreviewed, w.EquivalenceMustFix, w.EquivalenceAccepted, w.UnreviewedUnits, w.MustFixUnits, w.Unlock } : null,
         phases = wf.Phases.Select(p => new
         {
             p.Number,

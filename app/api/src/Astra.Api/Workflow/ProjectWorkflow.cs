@@ -7,6 +7,8 @@ namespace Astra.Api.Workflow;
 /// <summary>One code unit of the latest source version that has a spec or generated code, with its latest results.</summary>
 /// <param name="SpecState">DRAFT | IN_REVIEW | SIGNED, or null when the unit has no spec.</param>
 /// <param name="Compile">Latest COMPILE result of the unit's latest generated package (PASSED, FAILED …), null = not run.</param>
+/// <param name="EquivalenceReview">W3: the review recorded for the unit's latest EQUIVALENCE run — <c>accepted</c> (an
+/// accepted deviation) or <c>must_fix</c>; null = not reviewed (or the run reviewed is no longer the latest).</param>
 public sealed record WorkflowUnit(
     Guid Id,
     string Name,
@@ -14,7 +16,8 @@ public sealed record WorkflowUnit(
     bool HasCode,
     string? Compile = null,
     string? TestPack = null,
-    string? Equivalence = null);
+    string? Equivalence = null,
+    string? EquivalenceReview = null);
 
 public sealed record WorkflowWave(Guid Id, int Number, string Name, IReadOnlyList<Guid> UnitIds);
 
@@ -78,6 +81,13 @@ public sealed record WorkflowSnapshot
     public int OverrideCount { get; init; }
     /// <summary>Pattern templates (archetype proposals) for the multi-member pattern clusters; null = not read.</summary>
     public WorkflowTemplates? Templates { get; init; }
+    /// <summary>
+    /// W3: code units of the plan's waves that fall outside the decision's scope (modules / units). The waves the
+    /// workflow, the guard and wave runs use leave them out; they are reported, never silently dropped.
+    /// </summary>
+    public IReadOnlySet<Guid> OutOfScope { get; init; } = new HashSet<Guid>();
+    /// <summary>W3: the Admin's standing overrides that are active now (not revoked, not expired) — read with the clock by the loader.</summary>
+    public IReadOnlyList<WorkflowGrant> Grants { get; init; } = Array.Empty<WorkflowGrant>();
 
     public int Docs(string kind) => DocCounts.TryGetValue(kind, out var n) ? n : 0;
     public bool IsDeferred(Guid unit) => Deferred.ContainsKey(unit);
@@ -110,6 +120,12 @@ public sealed record WorkflowDecision(
         })
         + (UseTemplates ? " · pattern templates" : " · no pattern templates");
 }
+
+/// <summary>
+/// An active standing override (W3): while it lasts, the guard lets an out-of-order step of <see cref="Action"/> (or of
+/// every action, <c>all</c>) through and audits each use citing the grant.
+/// </summary>
+public sealed record WorkflowGrant(Guid Id, string Action, string Reason, string GrantedBy, DateTimeOffset GrantedAt, DateTimeOffset ExpiresAt);
 
 /// <summary>
 /// The pattern templates the Plan gate reads when the decision uses them: the latest successful pattern run's clusters
@@ -157,8 +173,29 @@ public sealed record WorkflowPhase(
     WorkflowNextAction? NextAction);
 
 /// <summary>A plan wave and how far it has got (approved plans only).</summary>
+/// <param name="Units">In-scope code units of the wave (W3: units outside the decision's scope are counted in <paramref name="OutOfScope"/>).</param>
+/// <param name="Unlocked">W3: wave 1, and every wave whose previous waves have all passed Verify.</param>
+/// <param name="EquivalenceUnreviewed">Units whose latest equivalence run failed and that nobody has reviewed.</param>
 public sealed record WorkflowWaveStatus(
-    int Number, string Name, int Units, int Specced, int Signed, int Passing, bool Verified);
+    int Number, string Name, int Units, int Specced, int Signed, int Passing, bool Verified,
+    bool Unlocked = false, int OutOfScope = 0, int EquivalenceUnreviewed = 0, int EquivalenceMustFix = 0, int EquivalenceAccepted = 0);
+
+/// <summary>
+/// W3: the current wave at a glance — its number of the plan's waves, its equivalence review counts (with the first
+/// unreviewed / must-fix names) and what unlocks the next wave.
+/// </summary>
+/// <param name="Status">open (being worked) | complete (every wave verified).</param>
+/// <param name="Unlock">"Wave 3 unlocks when wave 2 passes Verify: …", or null on the last wave.</param>
+public sealed record WorkflowWaveProgress(
+    int Number,
+    int Of,
+    string Status,
+    int EquivalenceUnreviewed,
+    int EquivalenceMustFix,
+    int EquivalenceAccepted,
+    IReadOnlyList<string> UnreviewedUnits,
+    IReadOnlyList<string> MustFixUnits,
+    string? Unlock);
 
 /// <param name="Scope">"wave" (the current wave of the approved plan), "outside-plan" (no approved plan: every unit
 /// with a spec or code), "complete" (every wave verified) or "none".</param>
@@ -185,7 +222,10 @@ public sealed record ProjectWorkflow(
     int OverrideCount = 0,
     int DeferredCount = 0,
     bool EnforceGlobal = false,
-    bool EnforceProject = false);
+    bool EnforceProject = false,
+    IReadOnlyList<WorkflowGrant>? ActiveGrants = null,
+    int OutOfScopeCount = 0,
+    WorkflowWaveProgress? Wave = null);
 
 /// <summary>Project setting: <c>{"workflow": {"passThresholdPercent": 90, "enforce": true}}</c>.</summary>
 public sealed record WorkflowSettings
@@ -234,19 +274,23 @@ public static class ProjectWorkflowDeriver
     {
         var threshold = Math.Clamp(s.ThresholdPercent, 1, 100);
         var unitsById = s.Units.GroupBy(u => u.Id).ToDictionary(g => g.Key, g => g.First());
-        var approved = s.Plan is { Approved: true } ? s.Plan : null;
+        // W3: the waves without the code units outside the decision's scope.
+        var effective = EffectivePlan(s);
+        var approved = effective is { Approved: true } ? effective : null;
 
         // ── which units phases 4–6 look at ──────────────────────────────
         var waveStatuses = new List<WorkflowWaveStatus>();
         WorkflowScope scope;
         IReadOnlyList<Guid> scopeUnits;
+        WorkflowWave? currentWave = null;
         if (approved is not null && approved.Waves.Count > 0)
         {
-            WorkflowWave? currentWave = null;
             foreach (var w in approved.Waves.OrderBy(x => x.Number))
             {
                 var verified = WaveVerified(s, w, unitsById, threshold);
-                waveStatuses.Add(WaveStatus(w, unitsById, verified));
+                // A wave is unlocked when every wave before it has passed Verify (the first unverified wave is the last unlocked one).
+                var unlocked = currentWave is null;
+                waveStatuses.Add(WaveStatus(s, w, unitsById, verified, unlocked));
                 if (!verified && currentWave is null) currentWave = w;
             }
             if (currentWave is not null)
@@ -297,9 +341,12 @@ public static class ProjectWorkflowDeriver
         if (approved is not null)
         {
             var inWave = approved.Waves.SelectMany(w => w.UnitIds).ToHashSet();
-            var stray = worked2.Count(u => !inWave.Contains(u.Id));
+            var stray = worked2.Count(u => !inWave.Contains(u.Id) && !s.OutOfScope.Contains(u.Id));
             if (stray > 0)
                 reasons.Add($"{Count(stray, "code unit")} {Has(stray)} a spec or code but {(stray == 1 ? "is" : "are")} in no wave of the approved plan.");
+            var outScope = worked2.Count(u => s.OutOfScope.Contains(u.Id));
+            if (outScope > 0)
+                reasons.Add($"{Count(outScope, "code unit")} outside the decision's scope {Has(outScope)} a spec or code.");
             if (scope.Kind == "wave" && scope.WaveNumber is { } cw)
             {
                 var later = approved.Waves.Where(w => w.Number > cw).SelectMany(w => w.UnitIds)
@@ -337,7 +384,47 @@ public static class ProjectWorkflowDeriver
         return new ProjectWorkflow(
             s.CorpusId, s.CorpusName, current, cur.Key, cur.Title, cur.State, cur.Gate.Text, scope,
             reasons.Count > 0, reasons, threshold, s.Enforce, result, waveStatuses, next, summary,
-            s.Decision, s.OverrideCount, s.Deferred.Count, s.EnforceGlobal, s.EnforceProject);
+            s.Decision, s.OverrideCount, s.Deferred.Count, s.EnforceGlobal, s.EnforceProject,
+            s.Grants, OutOfScopeCount(s), WaveProgress(currentWave, approved, waveStatuses, unitsById, result));
+    }
+
+    /// <summary>
+    /// The plan as the workflow uses it (W3): each wave without the code units outside the decision's scope
+    /// (<see cref="WorkflowSnapshot.OutOfScope"/>). The guard and wave runs read the same waves.
+    /// </summary>
+    public static WorkflowPlan? EffectivePlan(WorkflowSnapshot s) =>
+        s.Plan is null || s.OutOfScope.Count == 0
+            ? s.Plan
+            : s.Plan with { Waves = s.Plan.Waves.Select(w => w with { UnitIds = w.UnitIds.Where(id => !s.OutOfScope.Contains(id)).ToList() }).ToList() };
+
+    private static int OutOfScopeCount(WorkflowSnapshot s) =>
+        s.Plan is null ? 0 : s.Plan.Waves.SelectMany(w => w.UnitIds).Distinct().Count(s.OutOfScope.Contains);
+
+    private static WorkflowWaveProgress? WaveProgress(WorkflowWave? current, WorkflowPlan? approved,
+        IReadOnlyList<WorkflowWaveStatus> waves, IReadOnlyDictionary<Guid, WorkflowUnit> byId, IReadOnlyList<WorkflowPhase> phases)
+    {
+        if (approved is null || waves.Count == 0) return null;
+        if (current is null)
+        {
+            var last = waves[^1];
+            return new(last.Number, waves.Count, "complete", 0, 0, waves.Sum(w => w.EquivalenceAccepted),
+                Array.Empty<string>(), Array.Empty<string>(), null);
+        }
+        var units = current.UnitIds.Where(byId.ContainsKey).Select(id => byId[id]).ToList();
+        var unreviewed = units.Where(EqUnreviewed).Select(u => u.Name).ToList();
+        var mustFix = units.Where(EqMustFix).Select(u => u.Name).ToList();
+        var accepted = units.Count(EqAccepted);
+        string? unlock = null;
+        var nextWave = waves.FirstOrDefault(w => w.Number > current.Number);
+        if (nextWave is not null)
+        {
+            var open = phases.Where(p => p.Number is >= Specify and <= Verify).FirstOrDefault(p => !p.Gate.Met);
+            var gap = open?.Gate.Checks.FirstOrDefault(c => c.Required && !c.Met);
+            unlock = $"Wave {nextWave.Number} unlocks when wave {current.Number} passes Verify"
+                + (open is null ? "." : $": {open.Title} — {LowerFirst(gap?.Label ?? open.Gate.Text)}{(gap is null ? "" : $" ({gap.Detail})")}.");
+        }
+        return new(current.Number, waves.Count, "open", unreviewed.Count, mustFix.Count, accepted,
+            unreviewed.Take(10).ToList(), mustFix.Take(10).ToList(), unlock);
     }
 
     // ── phases ──────────────────────────────────────────────────────────
@@ -431,6 +518,7 @@ public static class ProjectWorkflowDeriver
         };
         var templates = TemplatesCheck(s);
         checks.Add(templates);
+        checks.Add(ScopeCheck(s));
         var approved = plan is { Approved: true };
         var templatesOk = templates.Met || !templates.Required;
         var met = approved && templatesOk;
@@ -447,6 +535,26 @@ public static class ProjectWorkflowDeriver
             ? "A migration plan (waves, leaves first) is approved, and each pattern with more than one member has an approved template."
             : "A migration plan (waves, leaves first) is approved.";
         return (new WorkflowGate(text, met, checks), plan is not null, action);
+    }
+
+    /// <summary>
+    /// W3: the decision's scope against the plan, shown not gating — the waves only take in-scope code units, and the
+    /// ones left out are counted here rather than dropped without a word.
+    /// </summary>
+    private static GateCheck ScopeCheck(WorkflowSnapshot s)
+    {
+        const string label = "Waves limited to the decision's scope";
+        if (s.Decision is not { } d || d.ScopeKind == "all")
+            return new(label, true, s.Decision is null ? "no decision yet: the whole project" : "the decision covers the whole project", Required: false);
+        var planned = s.Plan?.Waves.SelectMany(w => w.UnitIds).Distinct().ToList() ?? new List<Guid>();
+        var outside = planned.Count(s.OutOfScope.Contains);
+        var scopeText = d.ScopeKind == "modules"
+            ? $"module{(d.Scope.Count == 1 ? "" : "s")} {string.Join(", ", d.Scope.Take(5))}"
+            : Count(d.Scope.Count, "named code unit");
+        return new(label, true,
+            planned.Count == 0 ? $"scope: {scopeText}"
+            : $"{planned.Count - outside} of {Count(planned.Count, "planned code unit")} in scope ({scopeText}); {Count(outside, "code unit")} outside it {(outside == 1 ? "is" : "are")} left out of the waves",
+            Required: false);
     }
 
     /// <summary>
@@ -541,7 +649,12 @@ public static class ProjectWorkflowDeriver
         var testRate = assembly is { TestsTotal: > 0 } a ? Percent(a.TestsTotal - a.TestsFailed, a.TestsTotal) : 0;
         var testsOk = compiles && assembly!.TestsTotal > 0 && testRate >= threshold;
         var eqPassed = units.Count(id => byId.TryGetValue(id, out var u) && u.Equivalence == "PASSED");
-        var eqFailed = units.Count(id => byId.TryGetValue(id, out var u) && u.Equivalence is "FAILED");
+        var eqDiffer = units.Where(id => byId.TryGetValue(id, out var u) && u.Equivalence is "FAILED").Select(id => byId[id]).ToList();
+        var eqFailed = eqDiffer.Count;
+        var eqUnreviewed = eqDiffer.Where(EqUnreviewed).ToList();
+        var eqMustFix = eqDiffer.Where(EqMustFix).ToList();
+        var eqAccepted = eqDiffer.Count(EqAccepted);
+        var eqOk = eqUnreviewed.Count == 0 && eqMustFix.Count == 0;
         var eqSkipped = units.Count(id => byId.TryGetValue(id, out var u) && u.Equivalence is "SKIPPED");
         var eqNotRun = units.Count(id => byId.TryGetValue(id, out var u) && u.HasCode && u.Equivalence is null);
         var eqRan = eqPassed + eqFailed + eqSkipped;
@@ -554,11 +667,11 @@ public static class ProjectWorkflowDeriver
                 assembly is null ? $"no assembly {scopeWord} yet"
                 : assembly.TestsTotal == 0 ? "no tests ran together"
                 : $"{N(assembly.TestsTotal - assembly.TestsFailed)} of {N(assembly.TestsTotal)} pass ({FormatPercent(testRate)})"),
-            new("Equivalence differences reviewed", eqFailed == 0,
+            new("Equivalence differences reviewed", eqOk,
                 eqRan == 0 ? "equivalence has not run (not measured)"
-                : $"{eqPassed} same · {eqFailed} differ (not reviewed) · {eqSkipped} skipped · {eqNotRun} not run"),
+                : $"{eqPassed} same · {eqAccepted} accepted deviation{(eqAccepted == 1 ? "" : "s")} · {eqMustFix.Count} must fix · {eqUnreviewed.Count} differ (not reviewed) · {eqSkipped} skipped · {eqNotRun} not run"),
         };
-        var met = compiles && testsOk && eqFailed == 0;
+        var met = compiles && testsOk && eqOk;
         var waveNo = scope.WaveNumber;
         WorkflowNextAction? action = met ? null
             : assembly is null
@@ -568,8 +681,14 @@ public static class ProjectWorkflowDeriver
             : !testsOk
                 ? new(Verify, "How did the assembly go?", "get_assembly", new { }, null,
                     compiles ? $"The assembled tests pass at {FormatPercent(testRate)}; the threshold is {threshold}%." : "The assembled application does not build.")
-            : new(Verify, "Show the flow board", "get_flow_board", new { }, null,
-                    $"{eqFailed} code unit{(eqFailed == 1 ? "" : "s")} behave differently from the source and the differences are not reviewed.");
+            : eqUnreviewed.Count > 0
+                ? new(Verify, "Show the flow board", "get_flow_board", new { }, null,
+                    $"{eqUnreviewed.Count} code unit{(eqUnreviewed.Count == 1 ? "" : "s")} behave differently from the source and the differences are not reviewed "
+                    + $"({string.Join(", ", eqUnreviewed.Take(5).Select(u => $"`{u.Name}`"))}{(eqUnreviewed.Count > 5 ? $" +{eqUnreviewed.Count - 5}" : "")}). "
+                    + $"An SME or Admin reviews each: \"Accept the equivalence differences for `{eqUnreviewed[0].Name}` because …\", or marks them must fix.")
+            : new(Verify, $"Regenerate the code for {eqMustFix[0].Name} with the equivalence errors fixed, then re-run the equivalence gate", "generate_scaffold",
+                    new { subroutineId = eqMustFix[0].Name, repairFromLatestFailure = true }, null,
+                    $"{eqMustFix.Count} code unit{(eqMustFix.Count == 1 ? " was" : "s were")} reviewed as must fix ({string.Join(", ", eqMustFix.Take(5).Select(u => $"`{u.Name}`"))}).");
         // Equivalence runs per unit beside the build gates, so only an assembly puts a project in Verify.
         var hasData = assembly is not null;
         return (new WorkflowGate($"The assembled application {scopeWord} builds and passes at least {threshold}% of its tests, and equivalence differences are reviewed.", met, checks), hasData, action);
@@ -610,15 +729,25 @@ public static class ProjectWorkflowDeriver
         if (!signed || (building.Count > 0 && Percent(passing, building.Count) < threshold)) return false;
         var a = s.Assemblies.Where(x => x.WaveId == w.Id).OrderByDescending(x => x.CreatedAt).FirstOrDefault();
         if (a is null || a.Compile != "PASSED" || a.TestsTotal == 0 || Percent(a.TestsTotal - a.TestsFailed, a.TestsTotal) < threshold) return false;
-        return w.UnitIds.All(id => !byId.TryGetValue(id, out var u) || u.Equivalence != "FAILED");
+        // W3: a failed equivalence run counts only when nobody reviewed it, or it was reviewed as must fix.
+        return w.UnitIds.All(id => !byId.TryGetValue(id, out var u) || !(EqUnreviewed(u) || EqMustFix(u)));
     }
 
-    private static WorkflowWaveStatus WaveStatus(WorkflowWave w, IReadOnlyDictionary<Guid, WorkflowUnit> byId, bool verified) =>
-        new(w.Number, w.Name, w.UnitIds.Count,
-            w.UnitIds.Count(id => byId.TryGetValue(id, out var u) && u.SpecState is not null),
-            w.UnitIds.Count(id => byId.TryGetValue(id, out var u) && u.SpecState == "SIGNED"),
-            w.UnitIds.Count(id => byId.TryGetValue(id, out var u) && Passing(u)),
-            verified);
+    private static WorkflowWaveStatus WaveStatus(WorkflowSnapshot s, WorkflowWave w, IReadOnlyDictionary<Guid, WorkflowUnit> byId, bool verified, bool unlocked)
+    {
+        int C(Func<WorkflowUnit, bool> f) => w.UnitIds.Count(id => byId.TryGetValue(id, out var u) && f(u));
+        var outOfScope = s.Plan?.Waves.FirstOrDefault(x => x.Id == w.Id)?.UnitIds.Count(s.OutOfScope.Contains) ?? 0;
+        return new(w.Number, w.Name, w.UnitIds.Count,
+            C(u => u.SpecState is not null), C(u => u.SpecState == "SIGNED"), C(Passing), verified,
+            unlocked || verified, outOfScope, C(EqUnreviewed), C(EqMustFix), C(EqAccepted));
+    }
+
+    /// <summary>The latest equivalence run differs and nobody reviewed it.</summary>
+    public static bool EqUnreviewed(WorkflowUnit u) => u.Equivalence == "FAILED" && u.EquivalenceReview is null;
+    /// <summary>The latest equivalence run differs and an SME or Admin said it must be fixed.</summary>
+    public static bool EqMustFix(WorkflowUnit u) => u.Equivalence == "FAILED" && u.EquivalenceReview == "must_fix";
+    /// <summary>The latest equivalence run differs and an SME or Admin accepted the deviation.</summary>
+    public static bool EqAccepted(WorkflowUnit u) => u.Equivalence == "FAILED" && u.EquivalenceReview == "accepted";
 
     /// <summary>Whole-number-safe percentage; 0 of 0 is 0.</summary>
     public static double Percent(int part, int whole) => whole <= 0 ? 0 : 100.0 * part / whole;

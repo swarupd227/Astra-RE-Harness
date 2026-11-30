@@ -267,6 +267,9 @@ public sealed class MockCopilotBrain : ICopilotBrain
         "record_project_decision" => "preparing the project decision",
         "approve_migration_plan" => "preparing the plan approval",
         "defer_units" => "preparing the deferral",
+        "review_equivalence" => "preparing the equivalence review",
+        "grant_workflow_override" => "preparing the standing override",
+        "revoke_workflow_override" => "preparing to revoke the override",
         _ => "working on it",
     };
 
@@ -280,6 +283,8 @@ public sealed class MockCopilotBrain : ICopilotBrain
     /// </summary>
     internal static (string Tool, object Input)? RouteOrNull(string text)
     {
+        // W3: standing overrides are about "override" themselves, so they come before the override clause.
+        if (RouteGrant(text) is { } grant) return grant;
         var m = Regex.Match(text, @"[\s,;.—-]*\b(?:override(?:\s+the\s+workflow)?|overriding\s+the\s+workflow)\b\s*(?:because|reason:?|:|,|—|-)?\s*(.+)$",
             RegexOptions.IgnoreCase | RegexOptions.Singleline);
         if (!m.Success || m.Index == 0) return RouteCore(text);
@@ -304,6 +309,7 @@ public sealed class MockCopilotBrain : ICopilotBrain
             && !Regex.IsMatch(t, @"\bclaims? in the spec for\b"))
             return ("sign_all_in_review", new { });
         if (RouteDecision(t, text) is { } decision) return decision;
+        if (RouteEquivalenceReview(t, text) is { } review) return review;
         if (Regex.IsMatch(t, @"\bapprove (the |this )?(draft )?(migration )?plan\b"))
             return ("approve_migration_plan", new { });
         if (Regex.IsMatch(t, @"^\s*(please\s+)?defer\b"))
@@ -417,6 +423,59 @@ public sealed class MockCopilotBrain : ICopilotBrain
             return ("search_routines", new { query = string.IsNullOrWhiteSpace(query) ? "" : query, limit = 20 });
         }
         return null;
+    }
+
+    /// <summary>
+    /// W3: "Grant an override for 24 hours because …" (optionally naming the steps: "for wave runs", "for code
+    /// generation", "for assembly", "for specs") and "Revoke the override".
+    /// </summary>
+    internal static (string Tool, object Input)? RouteGrant(string text)
+    {
+        var t = text.ToLowerInvariant();
+        if (Regex.IsMatch(t, @"^\s*(please\s+)?(revoke|withdraw)\b.*\boverrides?\b"))
+            return ("revoke_workflow_override", new { });
+        if (!Regex.IsMatch(t, @"^\s*(please\s+)?(grant|give|allow)\b.*\b(standing\s+)?override\b")) return null;
+        var because = Regex.Match(text, @"\b(?:because|reason:?)\s+(.+)$", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        var head = (because.Success ? text[..because.Index] : text).ToLowerInvariant();
+        var hours = Regex.Match(head, @"\b(\d+)\s*(hours?|hrs?|h|days?|d)\b");
+        int? h = hours.Success ? int.Parse(hours.Groups[1].Value) * (hours.Groups[2].Value.StartsWith('d') ? 24 : 1) : null;
+        var action = Regex.IsMatch(head, @"\bassembl") ? "assembly"
+            : Regex.IsMatch(head, @"\b(code generation|generat\w*|scaffold\w*)\b") ? "code generation"
+            : Regex.IsMatch(head, @"\b(wave|work|batch)\s+runs?\b|\bwaves?\b") ? "wave runs"
+            : Regex.IsMatch(head, @"\bspecs?\b|\bextract") ? "specs"
+            : Regex.IsMatch(head, @"\bplan\b") ? "plan"
+            : "all";
+        return ("grant_workflow_override", new
+        {
+            action,
+            hours = h,
+            reason = because.Success ? because.Groups[1].Value.Trim().TrimEnd('.') : null,
+        });
+    }
+
+    /// <summary>
+    /// W3: "Accept the equivalence differences for `X` because …" (an accepted deviation) and "Mark the equivalence
+    /// differences for `X` as must fix because …".
+    /// </summary>
+    internal static (string Tool, object Input)? RouteEquivalenceReview(string t, string text)
+    {
+        if (!Regex.IsMatch(t, @"\bequivalence (differences?|deviations?|results?)\b|\bdeviations? (in|of|for) equivalence\b")) return null;
+        var mustFix = Regex.IsMatch(t, @"\bmust[ _-]?fix\b|\breject\b");
+        if (!mustFix && !Regex.IsMatch(t, @"\b(accept|approve|ok)\b")) return null;
+        var because = Regex.Match(text, @"\b(?:because|reason:?)\s+(.+)$", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        var head = because.Success ? text[..because.Index] : text;
+        var units = Regex.Matches(head, "`([^`]+)`").Select(x => x.Groups[1].Value).ToArray();
+        if (units.Length == 0)
+        {
+            var named = Regex.Match(head, @"\b(?:for|of)\s+([A-Za-z_][A-Za-z0-9_.:]*)").Groups[1].Value;
+            if (named.Length > 0 && !Regex.IsMatch(named, "^(the|all|every)$", RegexOptions.IgnoreCase)) units = new[] { named };
+        }
+        return ("review_equivalence", new
+        {
+            units,
+            verdict = mustFix ? "must_fix" : "accepted",
+            reason = because.Success ? because.Groups[1].Value.Trim().TrimEnd('.') : null,
+        });
     }
 
     /// <summary>"What's next for this project?", "show the workflow", "which phase are we in": the guided workflow.</summary>

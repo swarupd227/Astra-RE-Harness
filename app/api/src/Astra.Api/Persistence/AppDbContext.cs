@@ -36,6 +36,8 @@ public sealed class AppDbContext : DbContext
     public DbSet<SpecFollow> SpecFollows => Set<SpecFollow>();
     public DbSet<ProjectDecision> ProjectDecisions => Set<ProjectDecision>();
     public DbSet<WorkflowDeferral> WorkflowDeferrals => Set<WorkflowDeferral>();
+    public DbSet<EquivalenceReview> EquivalenceReviews => Set<EquivalenceReview>();
+    public DbSet<WorkflowOverrideGrant> WorkflowOverrideGrants => Set<WorkflowOverrideGrant>();
     public DbSet<PlatformConfig> PlatformConfigs => Set<PlatformConfig>();
     public DbSet<GoldenDatasetEntry> GoldenDatasetEntries => Set<GoldenDatasetEntry>();
     public DbSet<GoldenDatasetRun> GoldenDatasetRuns => Set<GoldenDatasetRun>();
@@ -705,6 +707,39 @@ public sealed class AppDbContext : DbContext
             b.Property(x => x.DeferredAt).HasColumnName("deferred_at");
             b.Property(x => x.LiftedAt).HasColumnName("lifted_at");
             b.HasIndex(x => new { x.CorpusId, x.SubroutineId });
+        });
+
+        modelBuilder.Entity<EquivalenceReview>(b =>
+        {
+            b.ToTable("equivalence_reviews");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.Id).HasColumnName("id");
+            b.Property(x => x.CorpusId).HasColumnName("corpus_id");
+            b.Property(x => x.SubroutineId).HasColumnName("subroutine_id");
+            b.Property(x => x.ValidationRunId).HasColumnName("validation_run_id");
+            b.Property(x => x.Verdict).HasColumnName("verdict").HasMaxLength(16).IsRequired();
+            b.Property(x => x.Reason).HasColumnName("reason").IsRequired();
+            b.Property(x => x.ReviewedBy).HasColumnName("reviewed_by").HasMaxLength(160).IsRequired();
+            b.Property(x => x.ReviewedByPersona).HasColumnName("reviewed_by_persona").HasMaxLength(32).IsRequired();
+            b.Property(x => x.ReviewedAt).HasColumnName("reviewed_at");
+            b.HasIndex(x => new { x.CorpusId, x.SubroutineId });
+        });
+
+        modelBuilder.Entity<WorkflowOverrideGrant>(b =>
+        {
+            b.ToTable("workflow_override_grants");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.Id).HasColumnName("id");
+            b.Property(x => x.CorpusId).HasColumnName("corpus_id");
+            b.Property(x => x.Action).HasColumnName("action").HasMaxLength(32).IsRequired();
+            b.Property(x => x.Reason).HasColumnName("reason").IsRequired();
+            b.Property(x => x.GrantedBy).HasColumnName("granted_by").HasMaxLength(160).IsRequired();
+            b.Property(x => x.GrantedByPersona).HasColumnName("granted_by_persona").HasMaxLength(32).IsRequired();
+            b.Property(x => x.GrantedAt).HasColumnName("granted_at");
+            b.Property(x => x.ExpiresAt).HasColumnName("expires_at");
+            b.Property(x => x.RevokedAt).HasColumnName("revoked_at");
+            b.Property(x => x.RevokedBy).HasColumnName("revoked_by").HasMaxLength(160);
+            b.HasIndex(x => x.CorpusId);
         });
         modelBuilder.Entity<SpecFollow>(b =>
         {

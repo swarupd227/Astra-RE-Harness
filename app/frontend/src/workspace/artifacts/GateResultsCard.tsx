@@ -2,6 +2,7 @@ import { clsx } from 'clsx';
 import { StatePill } from '../StatePill';
 import { absoluteTime, arr, formatState, obj, relativeTime, stateTone, str, TONE_BG, TONE_BORDER } from '../format';
 import type { ArtifactRenderProps } from './registry';
+import { EquivalenceReviewAction } from './EquivalenceReviewAction';
 
 const GATE_LABELS: Record<string, string> = {
   compile: 'Compile',
@@ -36,7 +37,7 @@ function gates(v: unknown): Gate[] {
 }
 
 /** `gateResults` — the four validation gates for one scaffold. */
-export function GateResultsCard({ artifact, size }: ArtifactRenderProps) {
+export function GateResultsCard({ artifact, size, onIntent }: ArtifactRenderProps) {
   const p = artifact.props;
   const list = gates(p.gates);
   const pane = size === 'pane';
@@ -70,6 +71,11 @@ export function GateResultsCard({ artifact, size }: ArtifactRenderProps) {
                       {relativeTime(g.completedAt)}
                     </span>
                   )}
+                </div>
+              )}
+              {g.stage.toLowerCase() === 'equivalence' && g.status === 'FAILED' && str(p.routineName) && (
+                <div className="mt-1.5">
+                  <EquivalenceReviewAction unit={str(p.routineName)} onIntent={onIntent} />
                 </div>
               )}
             </div>
