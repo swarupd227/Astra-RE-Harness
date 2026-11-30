@@ -610,7 +610,18 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
             var routineRepair = FaithfulConversion.SupportsParts(request.SourceSchema)
                 ? FaithfulConversion.RoutinesToRepair(request.RepairHint, request.PreviousPackageFilesJson, part, unit.ClassName)
                 : null;
-            if (routineRepair is not null)
+            if (routineRepair is { Names.Count: 0 } stubOnly)
+            {
+                // Every error of this part is in its stub files: only those are rewritten; the part's code (shown for
+                // context, since the stubs exist to serve it) is kept byte for byte.
+                yield return Stage("streaming", 2, $"Part {part.Number} of {parts.Count}: repairing only {string.Join(", ", stubOnly.Stubs!.Select(s => s.Path))}");
+                userPrompt += "\n\n## Previous attempt — fix these before anything else\n\n" + request.RepairHint!.Trim() +
+                              "\n\n## Repair only these stub files\n\nEvery error of this part is in its stub files; " + part.MainFile +
+                              " compiled and is kept exactly as it is. For context, it is:\n\n```csharp\n" + stubOnly.Previous.Content.TrimEnd() + "\n```\n" +
+                              string.Concat(stubOnly.Stubs!.Select(s => $"\nThe stub file `{s.Path}` (return it whole, corrected):\n\n```csharp\n{s.Content.TrimEnd()}\n```\n")) +
+                              "\nReturn ONLY the corrected stub files (and any NEW stub file they need). Do not return " + part.MainFile + ".";
+            }
+            else if (routineRepair is not null)
             {
                 yield return Stage("streaming", 2, $"Part {part.Number} of {parts.Count}: repairing only {string.Join(", ", routineRepair.Names)}");
                 userPrompt += "\n\n## Previous attempt — fix these before anything else\n\n" + request.RepairHint!.Trim() +
@@ -676,7 +687,9 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
                     .Concat(partFiles.Where(a => !before.Any(f => string.Equals(f.Path, a.Path, StringComparison.OrdinalIgnoreCase))
                                                  && !string.Equals(a.Path, part.MainFile, StringComparison.OrdinalIgnoreCase)))
                     .ToList();
-                yield return Stage("streaming", 2, spliced is null
+                yield return Stage("streaming", 2, routineRepair.Names.Count == 0
+                    ? $"Part {part.Number} of {parts.Count}: replaced its stub files; the part's code is kept as it was"
+                    : spliced is null
                     ? $"Part {part.Number} of {parts.Count}: the answer had no routines to splice; keeping the part as it was"
                     : $"Part {part.Number} of {parts.Count}: spliced {string.Join(", ", routineRepair.Names)} back into {part.MainFile}");
                 partFiles = merged;

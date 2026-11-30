@@ -632,7 +632,8 @@ public static class FaithfulConversion
                         .ToList();
         var here = all.Where(l => string.Equals(l.File, main.Path, StringComparison.OrdinalIgnoreCase)).ToList();
         if (all.Count == 0 || here.Count + all.Count(l => stubs.Any(s => string.Equals(s.Path, l.File, StringComparison.OrdinalIgnoreCase))) != all.Count) return null;
-        if (here.Count == 0) return null;   // only stub errors: the part is small work either way, regenerate it
+        // Only stub errors: just those stub files are repaired; the part's code is kept as it is.
+        if (here.Count == 0) return stubs.Count == 0 ? null : new RoutineRepair([], "", main, stubs);
 
         var root = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(main.Content).GetRoot();
         var text = root.SyntaxTree.GetText();

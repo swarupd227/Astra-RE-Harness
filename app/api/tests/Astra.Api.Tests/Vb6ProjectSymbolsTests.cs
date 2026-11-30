@@ -325,6 +325,12 @@ public class Vb6ProjectSymbolsTests
         var both = FaithfulConversion.RoutinesToRepair(hint + "\n- `src/Stubs/Units/cLookup.Part2.cs:2` CS1741: default on ref", withStub, part, "ScheduleMod");
         Assert.NotNull(both);
         Assert.Equal(["src/Stubs/Units/cLookup.Part2.cs"], both!.Stubs!.Select(s => s.Path));
+
+        // Errors only in a stub: the stub alone is repaired, no routine is named.
+        var stubOnly = FaithfulConversion.RoutinesToRepair("- `src/Stubs/Units/cLookup.Part2.cs:2` CS0426: no such type", withStub, part, "ScheduleMod");
+        Assert.NotNull(stubOnly);
+        Assert.Empty(stubOnly!.Names);
+        Assert.Single(stubOnly.Stubs!);
         Assert.Null(FaithfulConversion.RoutinesToRepair(null, previous, part, "ScheduleMod"));
     }
 
