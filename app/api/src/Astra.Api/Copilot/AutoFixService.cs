@@ -176,6 +176,9 @@ public sealed class AutoFixService
                     _bus.Log(runId, "validation", "restoring",
                         $"An earlier fix loop left a better version (score {earlier.Score} vs {result.Score}); restoring it before round 1.");
                     await RestoreAsync(runId, sp, db, blob, scaffoldId.Value, (earlier.Score, 0, earlier.SnapshotUri), ct);
+                    // The restored version was written under older rules: it gets the current deterministic merge too.
+                    if (targetStack.StartsWith("dotnet10-faithful", StringComparison.OrdinalIgnoreCase))
+                        await RemergeAsync(runId, sp, db, blob, scaffoldId.Value, ct, force: true);
                     result = await RunGatesAsync(runId, sp, scaffoldId.Value, equivalence, ct) with { MustCompare = compared };
                     last = result;
                     _bus.Publish(runId, "validation", "gates", "item", new { kind = "autofixRound", round, scaffoldId, score = result.Score, green = result.Green },
@@ -330,7 +333,7 @@ public sealed class AutoFixService
         catch (Exception ex) when (ex is not OperationCanceledException) { /* the in-loop best still applies */ }
     }
 
-    private async Task RemergeAsync(Guid runId, IServiceProvider sp, AppDbContext db, IBlobClient blob, Guid scaffoldId, CancellationToken ct)
+    private async Task RemergeAsync(Guid runId, IServiceProvider sp, AppDbContext db, IBlobClient blob, Guid scaffoldId, CancellationToken ct, bool force = false)
     {
         try
         {
@@ -340,7 +343,7 @@ public sealed class AutoFixService
             var lastCompile = await db.ValidationRuns.AsNoTracking()
                 .Where(r => r.ScaffoldId == scaffoldId && r.Stage == "COMPILE")
                 .OrderByDescending(r => r.StartedAt).Select(r => r.Status).FirstOrDefaultAsync(ct);
-            if (lastCompile == "PASSED") return;
+            if (lastCompile == "PASSED" && !force) return;
             var runtime = sp.GetRequiredService<Astra.Api.Llm.Archetypes.ArchetypeRegistry>().Get("dotnet10-faithful", "faithful-vb6-unit")?.Files
                 .Where(f => f.Path.Replace('\\', '/').StartsWith("src/Vb6Runtime/", StringComparison.OrdinalIgnoreCase))
                 .ToDictionary(f => f.Path.Replace('\\', '/'), f => f.Content, StringComparer.OrdinalIgnoreCase);
