@@ -231,6 +231,8 @@ public sealed class MockCopilotBrain : ICopilotBrain
     {
         "get_programme_status" => "checking the programme status",
         "get_flow_board" => "reading the flow board",
+        "get_workflow" => "reading the project's workflow",
+        "generate_docs" => "starting the documentation",
         "search_routines" => "searching the code units",
         "survey_corpus" => "starting the pattern survey",
         "get_pattern_clusters" => "loading the pattern clusters",
@@ -281,6 +283,7 @@ public sealed class MockCopilotBrain : ICopilotBrain
         if (Regex.IsMatch(t, @"\b(sign|accept and sign)\b.*\b(all|every|everything|them all)\b|\bbulk sign")
             && !Regex.IsMatch(t, @"\bclaims? in the spec for\b"))
             return ("sign_all_in_review", new { });
+        if (RouteWorkflow(t) is { } workflow) return workflow;
         if (RouteBatch(t, text) is { } batch) return batch;
         if (RouteTarget(t) is { } target) return target;
         if (Regex.IsMatch(t, @"\bassembl(e|ed|ing|y)\b|\bone (application|app|service)\b|\bmerge (these |the )?(code )?units\b"))
@@ -339,6 +342,15 @@ public sealed class MockCopilotBrain : ICopilotBrain
             var cm = Regex.Match(text, @"\b([A-Za-z]{1,3}-\d+)\b");
             return ("explain_claim", new { claimId = cm.Success ? cm.Groups[1].Value.ToUpperInvariant() : "", subroutineId = name ?? "" });
         }
+        // "Generate the module docs and glossary": the docs run (the workflow's Understand step), not a docs search.
+        if (Regex.IsMatch(t, @"\b(generate|write|produce|create)\b.*\b(docs|documentation|glossary|module pages)\b"))
+        {
+            var stages = new List<string>();
+            if (Regex.IsMatch(t, @"\bmodule (docs|pages|documentation)\b")) stages.Add("module");
+            if (t.Contains("glossary")) stages.Add("glossary");
+            if (Regex.IsMatch(t, @"\boverview\b")) stages.Add("overview");
+            return ("generate_docs", new { stages = stages.Count > 0 ? stages : null });
+        }
         if (Regex.IsMatch(t, @"\b(docs|documentation|documented)\b"))
             return ("search_docs", new { query = quoted ?? Regex.Match(text, @"(?:about|mention|for)\s+([A-Za-z0-9_.]+)").Groups[1].Value });
         if (Regex.IsMatch(t, @"\bmodules?\b|\bwhat'?s in\b")) return ("list_modules", new { });
@@ -377,6 +389,12 @@ public sealed class MockCopilotBrain : ICopilotBrain
         }
         return null;
     }
+
+    /// <summary>"What's next for this project?", "show the workflow", "which phase are we in": the guided workflow.</summary>
+    internal static (string Tool, object Input)? RouteWorkflow(string t) =>
+        Regex.IsMatch(t, @"\bwhat'?s next\b|\bwhat (should|do) (i|we) do next\b|\bnext step\b|\bworkflow\b|\b(which|what) phase\b|\bwhat'?s blocking\b")
+            ? ("get_workflow", new { })
+            : null;
 
     /// <summary>"Migrate this project to Java Spring", "target .NET 10", "use the default target": the project's target.</summary>
     internal static (string Tool, object Input)? RouteTarget(string t)

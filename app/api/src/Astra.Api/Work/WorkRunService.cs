@@ -47,9 +47,12 @@ public sealed class WorkRunService
     private readonly WorkScheduler _scheduler;
     private readonly ArchetypeRegistry _archetypes;
     private readonly IAuditLogger _audit;
+    private readonly Workflow.WorkflowGuard _guard;
 
-    public WorkRunService(AppDbContext db, WorkQueue queue, WorkScheduler scheduler, ArchetypeRegistry archetypes, IAuditLogger audit)
+    public WorkRunService(AppDbContext db, WorkQueue queue, WorkScheduler scheduler, ArchetypeRegistry archetypes, IAuditLogger audit,
+        Workflow.WorkflowGuard guard)
     {
+        _guard = guard;
         _db = db;
         _queue = queue;
         _scheduler = scheduler;
@@ -189,6 +192,10 @@ public sealed class WorkRunService
             return (null, null, new(400, "work.too_large", $"A run takes at most {MaxRoutinesPerRun} code units; this one has {request.Routines.Count}. Run it wave by wave."));
         if (request.BudgetUsd is <= 0)
             return (null, null, new(400, "work.invalid_budget", "The cost ceiling must be more than zero."));
+
+        // The guided workflow (W1: a refusal is logged with the right next step, never enforced).
+        await _guard.CheckAsync(request.CorpusId, new Workflow.GuardRequest(Workflow.WorkflowAction.StartWorkRun,
+            request.Routines.Select(r => r.SubroutineId).ToList(), request.MigrationWaveId, request.Stages), actor, ct);
 
         var preview = await PreviewAsync(request, ct);
         if (preview.Plan.Items.Count == 0)

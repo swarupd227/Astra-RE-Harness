@@ -1,0 +1,531 @@
+using System.Globalization;
+
+namespace Astra.Api.Workflow;
+
+// ─── What the derivation reads (a snapshot of data that already exists) ──────────────────────────────────────────
+
+/// <summary>One code unit of the latest source version that has a spec or generated code, with its latest results.</summary>
+/// <param name="SpecState">DRAFT | IN_REVIEW | SIGNED, or null when the unit has no spec.</param>
+/// <param name="Compile">Latest COMPILE result of the unit's latest generated package (PASSED, FAILED …), null = not run.</param>
+public sealed record WorkflowUnit(
+    Guid Id,
+    string Name,
+    string? SpecState,
+    bool HasCode,
+    string? Compile = null,
+    string? TestPack = null,
+    string? Equivalence = null);
+
+public sealed record WorkflowWave(Guid Id, int Number, string Name, IReadOnlyList<Guid> UnitIds);
+
+/// <param name="Status">draft | approved (archived plans are not loaded).</param>
+public sealed record WorkflowPlan(Guid Id, string Status, IReadOnlyList<WorkflowWave> Waves)
+{
+    public bool Approved => Status == "approved";
+}
+
+public sealed record WorkflowAssembly(
+    Guid Id,
+    Guid? WaveId,
+    string State,
+    string? Compile,
+    string? Tests,
+    int TestsTotal,
+    int TestsFailed,
+    int UnitCount,
+    DateTimeOffset CreatedAt);
+
+/// <summary>
+/// Everything the workflow is derived from, read in one go by <see cref="ProjectWorkflowService"/>. Nothing here is
+/// workflow state of its own: the workflow is recomputed from this on every read.
+/// </summary>
+public sealed record WorkflowSnapshot
+{
+    public required Guid CorpusId { get; init; }
+    public required string CorpusName { get; init; }
+    /// <summary>INGESTING | PARSING | PARSED | FAILED …</summary>
+    public string CorpusState { get; init; } = "PARSED";
+    public bool HasVersion { get; init; }
+    public int FileCount { get; init; }
+    public int RoutineCount { get; init; }
+    public int ExpectedCountKeys { get; init; }
+    /// <summary>State of the latest pattern-analysis run, null when none ran.</summary>
+    public string? PatternRunState { get; init; }
+    public int ClusterCount { get; init; }
+    /// <summary>Documentation sections per kind (module, glossary, assessment, functional-requirement …), superseded ones left out.</summary>
+    public IReadOnlyDictionary<string, int> DocCounts { get; init; } = new Dictionary<string, int>();
+    /// <summary>The project's recorded target stack; null = each language's default.</summary>
+    public string? TargetStack { get; init; }
+    /// <summary>The default target for the project's main language, used to phrase the decision.</summary>
+    public string? DefaultTarget { get; init; }
+    /// <summary>The approved plan, else the latest draft; null when there is none.</summary>
+    public WorkflowPlan? Plan { get; init; }
+    public IReadOnlyList<WorkflowUnit> Units { get; init; } = Array.Empty<WorkflowUnit>();
+    public IReadOnlyList<WorkflowAssembly> Assemblies { get; init; } = Array.Empty<WorkflowAssembly>();
+    /// <summary>Pass threshold for a wave's build and its assembled tests, from the project settings (default 90).</summary>
+    public int ThresholdPercent { get; init; } = WorkflowSettings.DefaultPassThresholdPercent;
+    /// <summary><c>Workflow:Enforce</c>. W1: refusals are only logged whatever this says.</summary>
+    public bool Enforce { get; init; }
+
+    public int Docs(string kind) => DocCounts.TryGetValue(kind, out var n) ? n : 0;
+}
+
+// ─── What the derivation produces ────────────────────────────────────────────────────────────────────────────────
+
+public static class PhaseState
+{
+    public const string NotStarted = "not_started";
+    public const string InProgress = "in_progress";
+    public const string Done = "done";
+    public const string Blocked = "blocked";
+}
+
+/// <summary>One condition of a gate, with the numbers behind it. <see cref="Required"/> false = shown, not gating.</summary>
+public sealed record GateCheck(string Label, bool Met, string Detail, bool Required = true);
+
+public sealed record WorkflowGate(string Text, bool Met, IReadOnlyList<GateCheck> Checks);
+
+/// <summary>
+/// The single next thing to do: a sentence a person could type into the thread, and the copilot tool (with its
+/// input) or the REST route it maps to.
+/// </summary>
+public sealed record WorkflowNextAction(
+    int Phase,
+    string Sentence,
+    string? Tool,
+    object? ToolInput,
+    string? Route,
+    string Why);
+
+public sealed record WorkflowPhase(
+    int Number,
+    string Key,
+    string Title,
+    string Owner,
+    string State,
+    WorkflowGate Gate,
+    bool HasData,
+    WorkflowNextAction? NextAction);
+
+/// <summary>A plan wave and how far it has got (approved plans only).</summary>
+public sealed record WorkflowWaveStatus(
+    int Number, string Name, int Units, int Specced, int Signed, int Passing, bool Verified);
+
+/// <param name="Scope">"wave" (the current wave of the approved plan), "outside-plan" (no approved plan: every unit
+/// with a spec or code), "complete" (every wave verified) or "none".</param>
+public sealed record WorkflowScope(string Kind, string Label, int? WaveNumber, Guid? WaveId, int Units);
+
+public sealed record ProjectWorkflow(
+    Guid CorpusId,
+    string CorpusName,
+    int CurrentPhase,
+    string CurrentPhaseKey,
+    string CurrentPhaseTitle,
+    string CurrentState,
+    string CurrentGate,
+    WorkflowScope Scope,
+    bool RunOutsideWorkflow,
+    IReadOnlyList<string> OutsideReasons,
+    int ThresholdPercent,
+    bool Enforce,
+    IReadOnlyList<WorkflowPhase> Phases,
+    IReadOnlyList<WorkflowWaveStatus> Waves,
+    WorkflowNextAction NextAction,
+    string Summary);
+
+/// <summary>Project setting: <c>{"workflow": {"passThresholdPercent": 90}}</c>.</summary>
+public sealed record WorkflowSettings
+{
+    public const int DefaultPassThresholdPercent = 90;
+    public int PassThresholdPercent { get; init; } = DefaultPassThresholdPercent;
+}
+
+/// <summary>
+/// The guided project workflow (plan: phases 0–7, waves loop through 4–6), derived purely from a
+/// <see cref="WorkflowSnapshot"/>. No I/O, no clock: the same snapshot always gives the same workflow.
+///
+/// Placement: the current phase is the first phase whose gate is not met — unless work already exists further on
+/// (specs, code, an assembly), in which case the project sits in the furthest phase its data supports and is flagged
+/// <see cref="ProjectWorkflow.RunOutsideWorkflow"/> with the reasons. The next action is always the one that closes
+/// the earliest unmet gate, so a project run out of order is pointed back at what it skipped.
+/// </summary>
+public static class ProjectWorkflowDeriver
+{
+    public static readonly (string Key, string Title, string Owner)[] PhaseDefs =
+    {
+        ("intake", "Intake", "automatic"),
+        ("understand", "Understand", "Admin"),
+        ("assess", "Assess & decide", "Admin"),
+        ("plan", "Plan", "Admin / Engineer"),
+        ("specify", "Specify", "Engineer → SME"),
+        ("build", "Build", "Engineer"),
+        ("verify", "Verify", "Engineer → SME"),
+        ("close", "Close", "automatic"),
+    };
+
+    public const int Intake = 0, Understand = 1, Assess = 2, Plan = 3, Specify = 4, Build = 5, Verify = 6, Close = 7;
+
+    public static ProjectWorkflow Derive(WorkflowSnapshot s)
+    {
+        var threshold = Math.Clamp(s.ThresholdPercent, 1, 100);
+        var unitsById = s.Units.GroupBy(u => u.Id).ToDictionary(g => g.Key, g => g.First());
+        var approved = s.Plan is { Approved: true } ? s.Plan : null;
+
+        // ── which units phases 4–6 look at ──────────────────────────────
+        var waveStatuses = new List<WorkflowWaveStatus>();
+        WorkflowScope scope;
+        IReadOnlyList<Guid> scopeUnits;
+        if (approved is not null && approved.Waves.Count > 0)
+        {
+            WorkflowWave? currentWave = null;
+            foreach (var w in approved.Waves.OrderBy(x => x.Number))
+            {
+                var verified = WaveVerified(s, w, unitsById, threshold);
+                waveStatuses.Add(WaveStatus(w, unitsById, verified));
+                if (!verified && currentWave is null) currentWave = w;
+            }
+            if (currentWave is not null)
+            {
+                scope = new WorkflowScope("wave", $"wave {currentWave.Number}", currentWave.Number, currentWave.Id, currentWave.UnitIds.Count);
+                scopeUnits = currentWave.UnitIds;
+            }
+            else
+            {
+                var last = approved.Waves.OrderBy(w => w.Number).Last();
+                scope = new WorkflowScope("complete", "every wave", last.Number, last.Id, approved.Waves.Sum(w => w.UnitIds.Count));
+                scopeUnits = last.UnitIds;
+            }
+        }
+        else
+        {
+            var worked = s.Units.Where(u => u.SpecState is not null || u.HasCode).Select(u => u.Id).ToList();
+            scope = worked.Count > 0
+                ? new WorkflowScope("outside-plan", "the code units worked outside a plan", null, null, worked.Count)
+                : new WorkflowScope("none", "no wave yet", null, null, 0);
+            scopeUnits = worked;
+        }
+
+        var phases = new List<(WorkflowGate Gate, bool HasData, WorkflowNextAction? Action)>
+        {
+            IntakePhase(s),
+            UnderstandPhase(s),
+            AssessPhase(s),
+            PlanPhase(s),
+            SpecifyPhase(s, scope, scopeUnits, unitsById),
+            BuildPhase(s, scope, scopeUnits, unitsById, threshold),
+            VerifyPhase(s, scope, scopeUnits, unitsById, threshold),
+            ClosePhase(s, scope, approved, waveStatuses),
+        };
+
+        var firstUnmet = phases.FindIndex(p => !p.Gate.Met);
+        if (firstUnmet < 0) firstUnmet = Close;
+        var furthestData = phases.FindLastIndex(p => p.HasData);
+        var current = Math.Max(firstUnmet, furthestData);
+
+        // ── run outside the workflow? ───────────────────────────────────
+        var reasons = new List<string>();
+        var worked2 = s.Units.Where(u => u.SpecState is not null || u.HasCode).ToList();
+        if (worked2.Count > 0 && approved is null)
+            reasons.Add(s.Plan is null
+                ? $"{Count(worked2.Count, "code unit")} {Has(worked2.Count)} a spec or code, but the project has no migration plan."
+                : $"{Count(worked2.Count, "code unit")} {Has(worked2.Count)} a spec or code, but the migration plan is still a draft — the work did not follow approved waves.");
+        if (approved is not null)
+        {
+            var inWave = approved.Waves.SelectMany(w => w.UnitIds).ToHashSet();
+            var stray = worked2.Count(u => !inWave.Contains(u.Id));
+            if (stray > 0)
+                reasons.Add($"{Count(stray, "code unit")} {Has(stray)} a spec or code but {(stray == 1 ? "is" : "are")} in no wave of the approved plan.");
+            if (scope.Kind == "wave" && scope.WaveNumber is { } cw)
+            {
+                var later = approved.Waves.Where(w => w.Number > cw).SelectMany(w => w.UnitIds)
+                    .Count(id => unitsById.TryGetValue(id, out var u) && (u.SpecState is not null || u.HasCode));
+                if (later > 0)
+                    reasons.Add($"{Count(later, "code unit")} in waves after wave {cw} already {Has(later)} a spec or code, before wave {cw} was verified.");
+            }
+        }
+        if (furthestData > firstUnmet)
+            reasons.Add($"Work reached {PhaseDefs[furthestData].Title} before the {PhaseDefs[firstUnmet].Title} gate was met: {LowerFirst(phases[firstUnmet].Gate.Text)}");
+
+        // ── phase states ────────────────────────────────────────────────
+        var result = new List<WorkflowPhase>();
+        for (var i = 0; i < phases.Count; i++)
+        {
+            var (gate, hasData, action) = phases[i];
+            string state;
+            if (gate.Met) state = PhaseState.Done;
+            else if (i == current) state = firstUnmet < current ? PhaseState.Blocked : PhaseState.InProgress;
+            else if (i < current) state = hasData ? PhaseState.InProgress : PhaseState.NotStarted;
+            else state = PhaseState.NotStarted;
+            var (key, title, owner) = PhaseDefs[i];
+            result.Add(new WorkflowPhase(i, key, title, owner, state, gate, hasData, action));
+        }
+
+        var next = phases[firstUnmet].Action
+            ?? new WorkflowNextAction(firstUnmet, "What's the status of this programme?", "get_programme_status", new { }, null,
+                "Nothing more for the platform to do in this phase yet.");
+        var cur = result[current];
+        var summary = $"{s.CorpusName} is in {cur.Title} ({cur.State.Replace('_', ' ')})"
+            + (scope.Kind == "wave" && current >= Specify && current <= Verify ? $", {scope.Label}" : "")
+            + (reasons.Count > 0 ? "; it was run outside the workflow" : "")
+            + $". Next: {next.Sentence}";
+
+        return new ProjectWorkflow(
+            s.CorpusId, s.CorpusName, current, cur.Key, cur.Title, cur.State, cur.Gate.Text, scope,
+            reasons.Count > 0, reasons, threshold, s.Enforce, result, waveStatuses, next, summary);
+    }
+
+    // ── phases ──────────────────────────────────────────────────────────
+
+    private static (WorkflowGate, bool, WorkflowNextAction?) IntakePhase(WorkflowSnapshot s)
+    {
+        var parsing = s.CorpusState is "INGESTING" or "PARSING";
+        var failed = s.CorpusState == "FAILED";
+        var parsed = s.HasVersion && !parsing && !failed && s.RoutineCount > 0;
+        var checks = new List<GateCheck>
+        {
+            new("Source ingested", s.HasVersion,
+                s.HasVersion ? $"{Count(s.FileCount, "file")}, {Count(s.RoutineCount, "code unit")}" : "no source version yet"),
+            new("Parsing finished", parsed,
+                parsing ? $"still {s.CorpusState.ToLowerInvariant()}" : failed ? "the ingest failed" : s.RoutineCount == 0 ? "no code units found" : "parsed; the dependency graph is built from the parsed calls"),
+            new("Counts compared with expectations", parsed,
+                s.ExpectedCountKeys > 0 ? $"{Count(s.ExpectedCountKeys, "expected count")} set; the inventory shows found beside expected" : "no expected counts set; the inventory shows what was found",
+                Required: false),
+        };
+        WorkflowNextAction? action = parsed ? null
+            : !s.HasVersion || failed
+                ? new(Intake, "Re-sync this project's source", null, null, $"POST /api/v1/corpora/{s.CorpusId}/reingest/upload",
+                    failed ? "The last ingest failed." : "There is no source to work from yet.")
+                : new(Intake, "What's the status of this programme?", "get_programme_status", new { }, null, "Parsing is still running.");
+        return (new WorkflowGate("Parsing has finished and the counts are shown beside the expectations.", parsed, checks), s.HasVersion, action);
+    }
+
+    private static (WorkflowGate, bool, WorkflowNextAction?) UnderstandPhase(WorkflowSnapshot s)
+    {
+        var patterns = s.PatternRunState == "SUCCEEDED" && s.ClusterCount > 0;
+        var modules = s.Docs("module");
+        var glossary = s.Docs("glossary");
+        var requirements = s.Docs("functional-requirement") + s.Docs("nfr");
+        var checks = new List<GateCheck>
+        {
+            new("Patterns found", patterns,
+                s.PatternRunState is null ? "no pattern analysis yet" : patterns ? $"{Count(s.ClusterCount, "pattern cluster")}" : $"pattern analysis {s.PatternRunState.ToLowerInvariant()}, {Count(s.ClusterCount, "cluster")}"),
+            new("Module docs", modules > 0, modules > 0 ? $"{Count(modules, "module page")} (draft is fine)" : "none yet"),
+            new("Glossary", glossary > 0, glossary > 0 ? $"{Count(glossary, "glossary section")} (draft is fine)" : "none yet"),
+            new("Requirements pack", requirements > 0, requirements > 0 ? $"{Count(requirements, "requirement section")}" : "none yet", Required: false),
+        };
+        var met = patterns && modules > 0 && glossary > 0;
+        WorkflowNextAction? action = met ? null
+            : !patterns
+                ? new(Understand, "Run the pattern analysis", "survey_corpus", new { }, null, "Patterns have not been found yet.")
+                : new(Understand, "Generate the module docs and glossary", "generate_docs",
+                    new { stages = new[] { "module", "glossary" } }, null,
+                    modules == 0 && glossary == 0 ? "There are no module docs or glossary yet." : modules == 0 ? "There are no module docs yet." : "There is no glossary yet.");
+        var hasData = s.ClusterCount > 0 || modules > 0 || glossary > 0 || s.Docs("routine-summary") > 0 || s.Docs("overview") > 0;
+        return (new WorkflowGate("Patterns are found, and module docs and a glossary exist (draft is fine).", met, checks), hasData, action);
+    }
+
+    private static (WorkflowGate, bool, WorkflowNextAction?) AssessPhase(WorkflowSnapshot s)
+    {
+        var assessed = s.Docs("assessment") > 0;
+        var decided = !string.IsNullOrWhiteSpace(s.TargetStack);
+        var checks = new List<GateCheck>
+        {
+            new("Assessment run", assessed, assessed ? "an assessment exists" : "no assessment yet"),
+            new("Target stack recorded", decided,
+                decided ? s.TargetStack! : s.DefaultTarget is { } d ? $"not recorded — each code unit falls back to its language's default ({d})" : "not recorded"),
+        };
+        var met = assessed && decided;
+        WorkflowNextAction? action = met ? null
+            : !assessed
+                ? new(Assess, "Run the assessment", "run_assessment", new { }, null, "There is no assessment yet.")
+                : new(Assess, $"Migrate this project to {StackPhrase(s.DefaultTarget)}", "set_target_stack",
+                    new { targetStack = s.DefaultTarget ?? "default" }, null, "The target stack has not been recorded as a decision.");
+        return (new WorkflowGate("An assessment exists and the target stack is recorded as the project's decision.", met, checks), assessed || decided, action);
+    }
+
+    private static (WorkflowGate, bool, WorkflowNextAction?) PlanPhase(WorkflowSnapshot s)
+    {
+        var plan = s.Plan;
+        var units = plan?.Waves.Sum(w => w.UnitIds.Count) ?? 0;
+        var checks = new List<GateCheck>
+        {
+            new("Migration plan drafted", plan is not null,
+                plan is null ? "no plan yet" : $"{Count(plan.Waves.Count, "wave")}, {Count(units, "code unit")}"),
+            new("Plan approved", plan is { Approved: true }, plan is null ? "no plan yet" : plan.Approved ? "approved" : "still a draft"),
+        };
+        var met = plan is { Approved: true };
+        WorkflowNextAction? action = met ? null
+            : plan is null
+                ? new(Plan, "Draft a migration plan", "generate_migration_plan", new { }, null, "There is no migration plan yet.")
+                : new(Plan, "Approve the migration plan", null, null, $"POST /api/v1/migration-plans/{plan.Id}/approve",
+                    "The plan is drafted but not approved; waves run only from an approved plan.");
+        return (new WorkflowGate("A migration plan (waves, leaves first) is approved.", met, checks), plan is not null, action);
+    }
+
+    private static (WorkflowGate, bool, WorkflowNextAction?) SpecifyPhase(
+        WorkflowSnapshot s, WorkflowScope scope, IReadOnlyList<Guid> units, IReadOnlyDictionary<Guid, WorkflowUnit> byId)
+    {
+        var total = units.Count;
+        var withSpec = units.Count(id => byId.TryGetValue(id, out var u) && u.SpecState is not null);
+        var signed = units.Count(id => byId.TryGetValue(id, out var u) && u.SpecState == "SIGNED");
+        var inReview = units.Count(id => byId.TryGetValue(id, out var u) && u.SpecState == "IN_REVIEW");
+        var draft = units.Count(id => byId.TryGetValue(id, out var u) && u.SpecState == "DRAFT");
+        var met = total > 0 && signed == total;
+        var checks = new List<GateCheck>
+        {
+            new($"Every code unit in {scope.Label} has a spec", total > 0 && withSpec == total,
+                total == 0 ? "no code units in scope yet" : $"{withSpec} of {total}"),
+            new("Every spec signed", met,
+                total == 0 ? "no code units in scope yet" : $"{signed} of {total} signed · {inReview} in review · {draft} draft · {total - withSpec} without a spec"),
+        };
+        WorkflowNextAction? action = met ? null
+            : scope.Kind == "wave" && withSpec < total
+                ? new(Specify, $"Run wave {scope.WaveNumber}", "run_wave", new { wave = scope.WaveNumber }, null,
+                    $"{total - withSpec} of {total} code units in wave {scope.WaveNumber} have no spec yet.")
+            : withSpec > signed
+                ? new(Specify, "What's waiting for sign-off?", "get_review_queue", new { }, null,
+                    $"{withSpec - signed} spec{(withSpec - signed == 1 ? "" : "s")} in {scope.Label} {(withSpec - signed == 1 ? "is" : "are")} not signed yet.")
+            : scope.Kind == "wave"
+                ? new(Specify, $"Run wave {scope.WaveNumber}", "run_wave", new { wave = scope.WaveNumber }, null, "Wave specs are not drafted yet.")
+                : null;
+        var hasData = units.Any(id => byId.TryGetValue(id, out var u) && u.SpecState is not null);
+        return (new WorkflowGate($"Every code unit in {scope.Label} is signed.", met, checks), hasData, action);
+    }
+
+    private static (WorkflowGate, bool, WorkflowNextAction?) BuildPhase(
+        WorkflowSnapshot s, WorkflowScope scope, IReadOnlyList<Guid> units, IReadOnlyDictionary<Guid, WorkflowUnit> byId, int threshold)
+    {
+        var total = units.Count;
+        var built = units.Count(id => byId.TryGetValue(id, out var u) && u.HasCode);
+        var passing = units.Count(id => byId.TryGetValue(id, out var u) && Passing(u));
+        var compileFailed = units.Count(id => byId.TryGetValue(id, out var u) && u.HasCode && u.Compile is "FAILED" or "ERRORED");
+        var rate = Percent(passing, total);
+        var met = total > 0 && rate >= threshold;
+        var checks = new List<GateCheck>
+        {
+            new("Code generated", total > 0 && built == total, total == 0 ? "no code units in scope yet" : $"{built} of {total}", Required: false),
+            new($"Pass rate at least {threshold}%", met,
+                total == 0 ? "no code units in scope yet"
+                : $"{passing} of {total} pass compile and the test pack ({FormatPercent(rate)}); {compileFailed} do not compile"),
+        };
+        WorkflowNextAction? action = met ? null
+            : scope.Kind == "wave"
+                ? new(Build, $"Run wave {scope.WaveNumber}", "run_wave", new { wave = scope.WaveNumber }, null,
+                    $"Wave {scope.WaveNumber} passes at {FormatPercent(rate)}; it needs {threshold}%.")
+                : new(Build, "Show the flow board", "get_flow_board", new { }, null,
+                    $"{passing} of {total} code units pass compile and the test pack ({FormatPercent(rate)}); the threshold is {threshold}%.");
+        return (new WorkflowGate($"At least {threshold}% of {scope.Label} passes compile and the test pack.", met, checks), built > 0, action);
+    }
+
+    private static (WorkflowGate, bool, WorkflowNextAction?) VerifyPhase(
+        WorkflowSnapshot s, WorkflowScope scope, IReadOnlyList<Guid> units, IReadOnlyDictionary<Guid, WorkflowUnit> byId, int threshold)
+    {
+        var assembly = RelevantAssembly(s, scope);
+        var compiles = assembly?.Compile == "PASSED";
+        var testRate = assembly is { TestsTotal: > 0 } a ? Percent(a.TestsTotal - a.TestsFailed, a.TestsTotal) : 0;
+        var testsOk = compiles && assembly!.TestsTotal > 0 && testRate >= threshold;
+        var eqPassed = units.Count(id => byId.TryGetValue(id, out var u) && u.Equivalence == "PASSED");
+        var eqFailed = units.Count(id => byId.TryGetValue(id, out var u) && u.Equivalence is "FAILED");
+        var eqSkipped = units.Count(id => byId.TryGetValue(id, out var u) && u.Equivalence is "SKIPPED");
+        var eqNotRun = units.Count(id => byId.TryGetValue(id, out var u) && u.HasCode && u.Equivalence is null);
+        var eqRan = eqPassed + eqFailed + eqSkipped;
+        var scopeWord = scope.Kind == "wave" ? $"for {scope.Label}" : "for the project";
+        var checks = new List<GateCheck>
+        {
+            new("Assembled application builds", compiles,
+                assembly is null ? $"no assembly {scopeWord} yet" : $"{assembly.State.ToLowerInvariant()} — {Count(assembly.UnitCount, "code unit")}, build {(assembly.Compile ?? "not run").ToLowerInvariant()}"),
+            new($"Tests pass together at least {threshold}%", testsOk,
+                assembly is null ? $"no assembly {scopeWord} yet"
+                : assembly.TestsTotal == 0 ? "no tests ran together"
+                : $"{N(assembly.TestsTotal - assembly.TestsFailed)} of {N(assembly.TestsTotal)} pass ({FormatPercent(testRate)})"),
+            new("Equivalence differences reviewed", eqFailed == 0,
+                eqRan == 0 ? "equivalence has not run (not measured)"
+                : $"{eqPassed} same · {eqFailed} differ (not reviewed) · {eqSkipped} skipped · {eqNotRun} not run"),
+        };
+        var met = compiles && testsOk && eqFailed == 0;
+        var waveNo = scope.WaveNumber;
+        WorkflowNextAction? action = met ? null
+            : assembly is null
+                ? scope.Kind == "wave"
+                    ? new(Verify, $"Assemble wave {waveNo}", "assemble_module", new { wave = waveNo }, null, $"Wave {waveNo} has not been assembled into one application.")
+                    : new(Verify, "Assemble every code unit into one application", "assemble_module", new { }, null, "Nothing has been assembled into one application yet.")
+            : !testsOk
+                ? new(Verify, "How did the assembly go?", "get_assembly", new { }, null,
+                    compiles ? $"The assembled tests pass at {FormatPercent(testRate)}; the threshold is {threshold}%." : "The assembled application does not build.")
+            : new(Verify, "Show the flow board", "get_flow_board", new { }, null,
+                    $"{eqFailed} code unit{(eqFailed == 1 ? "" : "s")} behave differently from the source and the differences are not reviewed.");
+        // Equivalence runs per unit beside the build gates, so only an assembly puts a project in Verify.
+        var hasData = assembly is not null;
+        return (new WorkflowGate($"The assembled application {scopeWord} builds and passes at least {threshold}% of its tests, and equivalence differences are reviewed.", met, checks), hasData, action);
+    }
+
+    private static (WorkflowGate, bool, WorkflowNextAction?) ClosePhase(
+        WorkflowSnapshot s, WorkflowScope scope, WorkflowPlan? approved, IReadOnlyList<WorkflowWaveStatus> waves)
+    {
+        var allVerified = approved is not null && waves.Count > 0 && waves.All(w => w.Verified);
+        var checks = new List<GateCheck>
+        {
+            new("Every wave verified", allVerified,
+                approved is null ? "no approved plan" : $"{waves.Count(w => w.Verified)} of {waves.Count} waves verified"),
+            new("Closing report and evidence pack", false, "the platform does not generate them yet"),
+        };
+        WorkflowNextAction? action = allVerified
+            ? new(Close, "What's the status of this programme?", "get_programme_status", new { }, null,
+                "Every wave is verified; the closing report is not generated by the platform yet.")
+            : null;
+        return (new WorkflowGate("Every wave is verified and the closing report and evidence pack are generated.", false, checks), false, action);
+    }
+
+    // ── helpers ─────────────────────────────────────────────────────────
+
+    private static bool Passing(WorkflowUnit u) => u.HasCode && u.Compile == "PASSED" && u.TestPack == "PASSED";
+
+    private static WorkflowAssembly? RelevantAssembly(WorkflowSnapshot s, WorkflowScope scope) =>
+        scope.Kind is "wave" or "complete"
+            ? s.Assemblies.Where(a => a.WaveId == scope.WaveId).OrderByDescending(a => a.CreatedAt).FirstOrDefault()
+            : s.Assemblies.OrderByDescending(a => a.CreatedAt).FirstOrDefault();
+
+    private static bool WaveVerified(WorkflowSnapshot s, WorkflowWave w, IReadOnlyDictionary<Guid, WorkflowUnit> byId, int threshold)
+    {
+        if (w.UnitIds.Count == 0) return true;
+        var signed = w.UnitIds.All(id => byId.TryGetValue(id, out var u) && u.SpecState == "SIGNED");
+        var passing = w.UnitIds.Count(id => byId.TryGetValue(id, out var u) && Passing(u));
+        if (!signed || Percent(passing, w.UnitIds.Count) < threshold) return false;
+        var a = s.Assemblies.Where(x => x.WaveId == w.Id).OrderByDescending(x => x.CreatedAt).FirstOrDefault();
+        if (a is null || a.Compile != "PASSED" || a.TestsTotal == 0 || Percent(a.TestsTotal - a.TestsFailed, a.TestsTotal) < threshold) return false;
+        return w.UnitIds.All(id => !byId.TryGetValue(id, out var u) || u.Equivalence != "FAILED");
+    }
+
+    private static WorkflowWaveStatus WaveStatus(WorkflowWave w, IReadOnlyDictionary<Guid, WorkflowUnit> byId, bool verified) =>
+        new(w.Number, w.Name, w.UnitIds.Count,
+            w.UnitIds.Count(id => byId.TryGetValue(id, out var u) && u.SpecState is not null),
+            w.UnitIds.Count(id => byId.TryGetValue(id, out var u) && u.SpecState == "SIGNED"),
+            w.UnitIds.Count(id => byId.TryGetValue(id, out var u) && Passing(u)),
+            verified);
+
+    /// <summary>Whole-number-safe percentage; 0 of 0 is 0.</summary>
+    public static double Percent(int part, int whole) => whole <= 0 ? 0 : 100.0 * part / whole;
+
+    private static string FormatPercent(double p) => p.ToString(p % 1 == 0 ? "0" : "0.0", CultureInfo.InvariantCulture) + "%";
+
+    private static string Count(int n, string noun) => $"{N(n)} {noun}{(n == 1 ? "" : "s")}";
+
+    private static string N(int n) => n.ToString("N0", CultureInfo.InvariantCulture);
+
+    private static string Has(int n) => n == 1 ? "has" : "have";
+
+    private static string LowerFirst(string s) => s.Length == 0 ? s : char.ToLowerInvariant(s[0]) + s[1..];
+
+    /// <summary>How the mock router and a person would say the stack ("Migrate this project to Java Spring").</summary>
+    public static string StackPhrase(string? stack) => stack switch
+    {
+        "java-spring" => "Java Spring",
+        "dotnet10" => ".NET 10",
+        "dotnet8" => ".NET 8",
+        "react-python" => "React and Python",
+        "angular-java" => "Angular and Java",
+        "angular-dotnet8" => "Angular and .NET 8",
+        null or "" => "the default target stack",
+        _ => stack,
+    };
+}

@@ -361,6 +361,9 @@ builder.Services.AddSingleton<Astra.Api.Validation.PhpEquivalence.EquivalenceSee
 builder.Services.AddSingleton<Astra.Api.Copilot.AutoFixService>();
 builder.Services.AddSingleton<Astra.Api.Assembly.AssemblyService>();
 builder.Services.AddSingleton<Astra.Api.Assembly.AssemblyEquivalenceService>();
+// Guided project workflow (W1): derived per project from existing data; the guard only logs refusals so far.
+builder.Services.AddSingleton<Astra.Api.Workflow.ProjectWorkflowService>();
+builder.Services.AddSingleton<Astra.Api.Workflow.WorkflowGuard>();
 builder.Services.AddScoped<Astra.Api.Validation.GoldenDatasetScorer>();
 builder.Services.AddHttpClient("gfortran");
 builder.Services.AddScoped<Astra.Api.Validation.GfortranClient>();
@@ -1511,6 +1514,7 @@ app.UseMiddleware<DevPersonaMiddleware>();
 app.MapHealthEndpoints();
 app.MapAuthEndpoints();
 app.MapAssemblyEndpoints();
+app.MapWorkflowEndpoints();
 app.MapWhoamiEndpoint();
 app.MapSystemStatsEndpoint();
 // Task #178 — apply any UI-stored LLM key before serving, then expose the

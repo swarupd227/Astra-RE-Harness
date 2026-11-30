@@ -420,6 +420,7 @@ public sealed partial class CopilotToolRegistry
         RegisterWorkTools();
         RegisterAssemblyTools();
         RegisterTargetTools();
+        RegisterWorkflowTools();
     }
 
     // ═══ Read tools ══════════════════════════════════════════════════════
@@ -1021,6 +1022,10 @@ public sealed partial class CopilotToolRegistry
             return ToolResult.Failure("extract.invalid_state",
                 $"`{sub.Name}` is {sub.State}; extraction is only allowed from PARSED or DRAFT (a spec in review or signed must be superseded instead).");
 
+        // The guided workflow (W1: a refusal is logged with the right next step, never enforced).
+        await ctx.Services.GetRequiredService<Astra.Api.Workflow.WorkflowGuard>().CheckAsync(null,
+            new Astra.Api.Workflow.GuardRequest(Astra.Api.Workflow.WorkflowAction.ExtractSpec, new[] { sub.Id }), ctx.Actor, ctx.Ct);
+
         var runs = ctx.Services.GetRequiredService<BackgroundRunService>();
         var narrator = ctx.Services.GetRequiredService<Narrator>();
         var runId = runs.StartExtraction(sub.Id, sub.Name, ctx.Actor.Persona, ctx.Actor.DisplayName);
@@ -1164,6 +1169,10 @@ public sealed partial class CopilotToolRegistry
             await Astra.Api.Endpoints.ScaffoldEndpoints.ProjectTargetAsync(ctx.Db, spec.SubroutineId, ctx.Ct));
         if (!target.Ok) return ToolResult.Failure(target.ErrorCode!, target.Error!);
         var chosen = target.TargetStack;
+
+        // The guided workflow (W1: a refusal is logged with the right next step, never enforced).
+        await ctx.Services.GetRequiredService<Astra.Api.Workflow.WorkflowGuard>().CheckAsync(null,
+            new Astra.Api.Workflow.GuardRequest(Astra.Api.Workflow.WorkflowAction.GenerateScaffold, new[] { spec.SubroutineId }), ctx.Actor, ctx.Ct);
 
         var runs = ctx.Services.GetRequiredService<BackgroundRunService>();
         var narrator = ctx.Services.GetRequiredService<Narrator>();

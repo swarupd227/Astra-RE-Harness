@@ -865,6 +865,8 @@ export type ProjectSettings = {
   test?: boolean;
   /** The stack this project migrates to; null means each language's default. Specs are extracted for it. */
   targetStack?: string | null;
+  /** Guided workflow thresholds: a wave's build and assembled tests must pass this share (default 90). */
+  workflow?: { passThresholdPercent: number } | null;
 };
 
 /** What happened to one file in an attach: added | replaced | unchanged | rejected. */

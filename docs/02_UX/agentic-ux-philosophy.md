@@ -88,7 +88,7 @@ three words.
 ## The card registry (`src/workspace/artifacts/`)
 
 `funnel · runProgress · routineList · clusterGrid · specSummary · programmeList · routine · gateResults ·
-scaffoldTree · planWaves · flowBoard · assessment · docSection · workRun · reviewQueue · assembly · qualityReport · qualityRollup · qualityTriage · text`. A card renders from `{kind, refId, props}` in the
+scaffoldTree · planWaves · flowBoard · assessment · docSection · workRun · reviewQueue · assembly · qualityReport · qualityRollup · qualityTriage · workflow · text`. A card renders from `{kind, refId, props}` in the
 message's `artifacts`; the same component powers the card size, the pane size, and (where one exists) the
 page. Props contracts live in `ArtifactBuilders.cs`; the frontend must be defensive (`props.items ?? []`).
 `workRun` (many agents across many routines) and `reviewQueue` (specs waiting for an SME) keep themselves current

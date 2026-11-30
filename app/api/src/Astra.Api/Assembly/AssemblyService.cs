@@ -37,9 +37,12 @@ public sealed class AssemblyService
     private readonly RunEventBus _bus;
     private readonly IHostApplicationLifetime _lifetime;
     private readonly ILogger<AssemblyService> _logger;
+    private readonly Workflow.WorkflowGuard _guard;
 
-    public AssemblyService(IServiceScopeFactory scopeFactory, RunEventBus bus, IHostApplicationLifetime lifetime, ILogger<AssemblyService> logger)
+    public AssemblyService(IServiceScopeFactory scopeFactory, RunEventBus bus, IHostApplicationLifetime lifetime, ILogger<AssemblyService> logger,
+        Workflow.WorkflowGuard guard)
     {
+        _guard = guard;
         _scopeFactory = scopeFactory;
         _bus = bus;
         _lifetime = lifetime;
@@ -56,6 +59,11 @@ public sealed class AssemblyService
     /// <summary>Creates the assembly row and starts the run; the run id is the assembly id.</summary>
     public async Task<ModuleAssembly> StartAsync(AppDbContext db, Corpus corpus, AssemblyRequest request, Persona persona, string displayName, CancellationToken ct)
     {
+        // The guided workflow (W1: a refusal is logged with the right next step, never enforced).
+        await _guard.CheckAsync(corpus.Id, new Workflow.GuardRequest(Workflow.WorkflowAction.StartAssembly,
+            request.UnitIds, request.WaveId, PathPrefix: request.PathPrefix),
+            new Auth.DevPersonaContext { Persona = persona, DisplayName = displayName, IsBypass = false }, ct);
+
         var target = (request.TargetStack ?? "java-spring").Trim().ToLowerInvariant();
         string? waveName = null;
         if (request.WaveId is { } wid)

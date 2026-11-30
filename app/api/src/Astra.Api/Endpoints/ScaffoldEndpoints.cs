@@ -94,6 +94,11 @@ public static class ScaffoldEndpoints
             var subroutineName = spec?.Subroutine?.Name ?? "";
             var sourceLanguage = spec?.Subroutine?.SourceLanguage ?? "";
 
+            // The guided workflow (W1: a refusal is logged with the right next step, never enforced).
+            if (spec is not null)
+                await ctx.RequestServices.GetRequiredService<Astra.Api.Workflow.WorkflowGuard>().CheckAsync(null,
+                    new Astra.Api.Workflow.GuardRequest(Astra.Api.Workflow.WorkflowAction.GenerateScaffold, new[] { spec.SubroutineId }), persona, ct);
+
             // Phase 10.3.b — when no targetStack is supplied, pick a sensible
             // default based on which target stacks actually have archetypes
             // compatible with this spec's schema. The previous "always

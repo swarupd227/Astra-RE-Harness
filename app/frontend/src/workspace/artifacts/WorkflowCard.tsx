@@ -1,0 +1,200 @@
+/**
+ * `workflow` — the project's guided workflow (phases 0–7, the per-wave loop through Specify, Build and Verify): each
+ * phase's state, the current gate with the numbers behind it, whether the project was run outside the workflow, and
+ * ONE next action. The action button sends the same sentence a person would type. The same view is the stepper at the
+ * top of the project page (`WorkflowStepper`), so the card and the page can never disagree.
+ *
+ * Props contract: `ProjectWorkflow` from `GET /api/v1/corpora/{id}/workflow` (API `Workflow/ProjectWorkflow.cs`).
+ */
+import { AlertTriangle, ArrowRight, Check, Circle, CircleDot } from 'lucide-react';
+import { clsx } from 'clsx';
+import { useThreadActions } from '../ThreadActions';
+import { arr, bool, num, obj, str } from '../format';
+import type { ArtifactRenderProps, ArtifactSize } from './registry';
+
+type Props = Record<string, unknown>;
+
+const STATE_LABEL: Record<string, string> = {
+  done: 'Done',
+  in_progress: 'In progress',
+  blocked: 'Blocked',
+  not_started: 'Not started',
+};
+
+function PhaseIcon({ state }: { state: string }) {
+  if (state === 'done') return <Check className="h-3 w-3 text-status-ok" aria-hidden="true" />;
+  if (state === 'blocked') return <AlertTriangle className="h-3 w-3 text-status-warn" aria-hidden="true" />;
+  if (state === 'in_progress') return <CircleDot className="h-3 w-3 text-status-info" aria-hidden="true" />;
+  return <Circle className="h-3 w-3 text-ink-tertiary" aria-hidden="true" />;
+}
+
+/** The phases in a row; the current one is outlined. */
+function PhaseRow({ phases, current }: { phases: Props[]; current: number }) {
+  return (
+    <ol className="flex flex-wrap items-center gap-x-1 gap-y-1 text-caption" aria-label="Project phases" data-testid="project-workflow-phases">
+      {phases.map((p, i) => {
+        const n = num(p.number, i);
+        const state = str(p.state, 'not_started');
+        const isCurrent = n === current;
+        return (
+          <li key={str(p.key, String(n))} className="flex items-center gap-x-1">
+            {i > 0 && <span aria-hidden="true" className="mx-0.5 h-px w-3 bg-line" />}
+            <span
+              data-testid={`project-workflow-phase-${str(p.key)}`}
+              data-phase-state={state}
+              data-current={isCurrent ? 'true' : undefined}
+              aria-current={isCurrent ? 'step' : undefined}
+              title={`${str(p.title)} — ${STATE_LABEL[state] ?? state}: ${str(obj(p.gate).text)}`}
+              className={clsx(
+                'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5',
+                isCurrent ? 'bg-sunken font-semibold text-ink-primary ring-1 ring-inset ring-line-strong' : state === 'done' ? 'text-ink-secondary' : 'text-ink-tertiary',
+              )}
+            >
+              <PhaseIcon state={state} />
+              {str(p.title)}
+            </span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function GateChecks({ checks }: { checks: Props[] }) {
+  return (
+    <ul className="space-y-0.5" data-testid="project-workflow-gate-checks">
+      {checks.map((c) => (
+        <li key={str(c.label)} className="flex items-baseline gap-2 text-micro" data-met={bool(c.met) ? 'true' : 'false'}>
+          {bool(c.met) ? (
+            <Check className="h-3 w-3 shrink-0 translate-y-0.5 text-status-ok" aria-label="met" />
+          ) : (
+            <Circle className={clsx('h-3 w-3 shrink-0 translate-y-0.5', c.required === false ? 'text-ink-tertiary' : 'text-status-warn')} aria-label="not met" />
+          )}
+          <span className="text-ink-primary">{str(c.label)}</span>
+          <span className="text-ink-tertiary">
+            {str(c.detail)}
+            {c.required === false ? ' · not gating' : ''}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * The workflow at card, pane or page size. `onIntent` sends the next action's sentence; without it the button is
+ * hidden (a static host cannot send).
+ */
+export function WorkflowView({
+  workflow,
+  size,
+  onIntent,
+  testid = 'workflow-card',
+}: {
+  workflow: Props;
+  size: ArtifactSize | 'page';
+  onIntent?: (intent: string) => void;
+  testid?: string;
+}) {
+  const phases = arr(workflow.phases).map(obj);
+  const current = num(workflow.currentPhase);
+  const currentPhase = phases.find((p) => num(p.number) === current) ?? {};
+  const gate = obj(currentPhase.gate);
+  const scope = obj(workflow.scope);
+  const next = obj(workflow.nextAction);
+  const outside = bool(workflow.runOutsideWorkflow);
+  const reasons = arr(workflow.outsideReasons).map((r) => String(r));
+  const nextPhase = phases.find((p) => num(p.number) === num(next.phase));
+  const full = size === 'pane';
+  const perWave = current >= 4 && current <= 6 && str(scope.kind) === 'wave';
+
+  return (
+    <div
+      className="space-y-3"
+      data-testid={testid}
+      data-current-phase={str(workflow.currentPhaseKey)}
+      data-current-state={str(workflow.currentState)}
+      data-run-outside={outside ? 'true' : 'false'}
+    >
+      <PhaseRow phases={phases} current={current} />
+
+      <div className="space-y-1.5">
+        <p className="text-caption text-ink-secondary" data-testid="project-workflow-gate">
+          <span className="font-medium text-ink-primary">
+            {str(workflow.currentPhaseTitle)}
+            {perWave ? ` · ${str(scope.label)}` : ''}
+          </span>{' '}
+          <span className="text-ink-tertiary">({(STATE_LABEL[str(workflow.currentState)] ?? str(workflow.currentState)).toLowerCase()})</span> — gate:{' '}
+          {str(workflow.currentGate)}
+        </p>
+        {size !== 'page' && <GateChecks checks={arr(gate.checks).map(obj)} />}
+      </div>
+
+      {outside && (
+        <div className="rounded-md border border-status-warn/40 bg-status-warn/10 px-2.5 py-1.5 text-micro text-ink-secondary" data-testid="project-workflow-outside">
+          <span className="font-medium text-status-warn">Run outside the workflow.</span>{' '}
+          {(full ? reasons : reasons.slice(0, 1)).join(' ')}
+          {!full && reasons.length > 1 && <span className="text-ink-tertiary"> (+{reasons.length - 1} more)</span>}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        {onIntent && str(next.sentence) && (
+          <button
+            type="button"
+            onClick={() => onIntent(str(next.sentence))}
+            data-testid="project-workflow-next"
+            data-intent={str(next.sentence)}
+            data-tool={str(next.tool) || undefined}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-volt px-3 text-caption font-semibold text-on-volt transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-volt focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
+          >
+            {str(next.sentence)}
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        )}
+        <span className="text-micro text-ink-tertiary" data-testid="project-workflow-why">
+          {nextPhase && num(next.phase) !== current ? `${str(nextPhase.title)}: ` : ''}
+          {str(next.why)}
+        </span>
+      </div>
+
+      {full && (
+        <div className="space-y-2 border-t border-line-subtle pt-2" data-testid="project-workflow-all-gates">
+          {phases.map((p) => (
+            <div key={str(p.key)} className="space-y-0.5">
+              <p className="flex items-center gap-1.5 text-caption">
+                <PhaseIcon state={str(p.state)} />
+                <span className="font-medium text-ink-primary">
+                  {num(p.number)} · {str(p.title)}
+                </span>
+                <span className="text-micro text-ink-tertiary">{str(p.owner)}</span>
+              </p>
+              <p className="pl-[18px] text-micro text-ink-secondary">{str(obj(p.gate).text)}</p>
+              <div className="pl-[18px]">
+                <GateChecks checks={arr(obj(p.gate).checks).map(obj)} />
+              </div>
+            </div>
+          ))}
+          {arr(workflow.waves).length > 0 && (
+            <ul className="space-y-0.5" data-testid="project-workflow-waves">
+              {arr(workflow.waves).map(obj).map((w) => (
+                <li key={num(w.number)} className="flex items-baseline gap-2 text-micro text-ink-secondary">
+                  <span className="font-mono text-ink-primary">Wave {num(w.number)}</span>
+                  <span>
+                    {num(w.signed)} of {num(w.units)} signed · {num(w.passing)} passing
+                  </span>
+                  {bool(w.verified) && <span className="text-status-ok">verified</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function WorkflowCard({ artifact, size, onIntent }: ArtifactRenderProps) {
+  const threadActions = useThreadActions();
+  return <WorkflowView workflow={artifact.props} size={size} onIntent={onIntent ?? threadActions.sendIntent} />;
+}

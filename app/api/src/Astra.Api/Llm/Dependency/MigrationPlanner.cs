@@ -42,14 +42,17 @@ public sealed class MigrationPlanner
     private readonly IAuditLogger _audit;
     private readonly ILogger<MigrationPlanner> _log;
     private readonly IReadOnlyDictionary<string, IPlanStrategy> _strategiesByName;
+    private readonly Workflow.WorkflowGuard? _guard;
 
     public MigrationPlanner(
         AppDbContext db,
         DependencyGraphBuilder graphBuilder,
         IAuditLogger audit,
         IEnumerable<IPlanStrategy> strategies,
-        ILogger<MigrationPlanner> log)
+        ILogger<MigrationPlanner> log,
+        Workflow.WorkflowGuard? guard = null)
     {
+        _guard = guard;
         _db = db;
         _graphBuilder = graphBuilder;
         _audit = audit;
@@ -79,6 +82,10 @@ public sealed class MigrationPlanner
             throw new ArgumentException(
                 $"Strategy '{strategyName}' is not registered. " +
                 $"Available: {string.Join(", ", _strategiesByName.Keys.OrderBy(s => s))}.");
+
+        // The guided workflow (W1: a refusal is logged with the right next step, never enforced).
+        if (_guard is not null)
+            await _guard.CheckAsync(corpusId, new Workflow.GuardRequest(Workflow.WorkflowAction.GeneratePlan), actor, ct);
 
         var graph = await _graphBuilder.BuildAsync(corpusId, ct)
             ?? throw new InvalidOperationException(
@@ -146,6 +153,8 @@ public sealed class MigrationPlanner
             ?? throw new InvalidOperationException($"Migration plan {planId} not found.");
         if (plan.Status != "draft")
             throw new InvalidOperationException($"Plan {planId} is in status '{plan.Status}'; only drafts can be approved.");
+        if (_guard is not null)
+            await _guard.CheckAsync(plan.CorpusId, new Workflow.GuardRequest(Workflow.WorkflowAction.ApprovePlan), actor, ct);
 
         var now = DateTimeOffset.UtcNow;
         // Archive any existing approved plan for the same (corpus, version).

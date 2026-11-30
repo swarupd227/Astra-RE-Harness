@@ -7,7 +7,9 @@ import { conversationsApi } from '@/lib/conversations';
 import { FunnelBar } from '@/workspace/FunnelBar';
 import { nextStep } from '@/workspace/MissionControl';
 import { absoluteTime, formatInt, formatLanguage, relativeTime } from '@/workspace/format';
-import { api, getPersona } from '@/lib/api';
+import { api, apiFetch, getPersona } from '@/lib/api';
+import { setPendingIntent } from '@/copilot/paletteStore';
+import { WorkflowView } from '@/workspace/artifacts/WorkflowCard';
 import { Badge } from '@/components/Badge';
 import { ErrorBlock, ProjectLoadError } from '@/components/ErrorBlock';
 import { Skeleton } from '@/components/Skeleton';
@@ -40,6 +42,17 @@ export function CorpusDetailPage() {
     staleTime: 15_000,
   });
   const programme = overview.data?.programmes.find((p) => p.corpusId === id) ?? null;
+  // The guided workflow: phases, the current gate and the one next action (display only; the button sends the sentence).
+  const workflow = useQuery({
+    queryKey: ['workflow', id],
+    queryFn: () => apiFetch<Record<string, unknown>>(`/api/v1/corpora/${id}/workflow`),
+    enabled: !!id,
+    staleTime: 15_000,
+  });
+  const askInThread = (sentence: string) => {
+    setPendingIntent(sentence);
+    navigate(programme?.conversationId ? `/w/${programme.conversationId}` : '/');
+  };
 
   const handleExport = async (includeSources: boolean) => {
     if (exporting) return;
@@ -160,6 +173,17 @@ export function CorpusDetailPage() {
           </div>
         </div>}
       />
+
+      {/* The guided workflow: which phase the project is in, its gate, and the one next action */}
+      {workflow.data && (
+        <section
+          aria-label="Workflow"
+          className="rounded-xl border border-line-subtle bg-raised px-5 py-4"
+          data-testid="project-workflow"
+        >
+          <WorkflowView workflow={workflow.data} size="page" onIntent={askInThread} testid="project-workflow-stepper" />
+        </section>
+      )}
 
       {/* Where this project stands, and the one thing to do next */}
       <section

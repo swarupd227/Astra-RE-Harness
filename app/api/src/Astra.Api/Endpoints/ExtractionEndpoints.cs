@@ -24,8 +24,13 @@ public static class ExtractionEndpoints
             ExtractionPipeline pipeline,
             IServiceScopeFactory scopeFactory,
             ILogger<ExtractionPipelineMarker> logger,
+            Astra.Api.Workflow.WorkflowGuard guard,
+            Astra.Api.Auth.DevPersonaContext actor,
             CancellationToken ct) =>
         {
+            // The guided workflow (W1: a refusal is logged with the right next step, never enforced).
+            await guard.CheckAsync(null, new Astra.Api.Workflow.GuardRequest(Astra.Api.Workflow.WorkflowAction.ExtractSpec, new[] { id }), actor, ct);
+
             ctx.Response.ContentType = "text/event-stream";
             ctx.Response.Headers["Cache-Control"] = "no-cache, no-transform";
             ctx.Response.Headers["X-Accel-Buffering"] = "no";

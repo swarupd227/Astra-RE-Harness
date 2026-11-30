@@ -790,6 +790,7 @@ public sealed class CopilotOrchestrator
         "query_graph" => "Walking the dependency graph",
         "get_migration_plan" => "Loading the migration plan",
         "get_flow_board" => "Reading the flow board",
+        "get_workflow" => "Reading the project workflow",
         "get_validation_results" => "Loading the gate results",
         "get_quality_report" => "Putting the quality report together",
         "explain_quality_findings" => "Explaining the quality findings",

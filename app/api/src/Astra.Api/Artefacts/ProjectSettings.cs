@@ -40,6 +40,11 @@ public sealed record ProjectSettings
     /// language's default (<see cref="Llm.TargetStacks"/>). Extraction writes specs for this target.
     /// </summary>
     public string? TargetStack { get; init; }
+    /// <summary>
+    /// The guided workflow's thresholds (<see cref="Astra.Api.Workflow.WorkflowSettings"/>): a wave's build pass rate and its
+    /// assembled tests must reach <c>passThresholdPercent</c> (default 90). Null on rows written before it existed.
+    /// </summary>
+    public global::Astra.Api.Workflow.WorkflowSettings? Workflow { get; init; } = new();
 
     public static ProjectSettings Default { get; } = new();
 
@@ -59,7 +64,7 @@ public sealed record ProjectSettings
 
     private static readonly HashSet<string> TopLevel = new(StringComparer.Ordinal)
     {
-        "artefactKinds", "pack", "banner", "metadata", "expectedCounts", "demo", "test", "targetStack",
+        "artefactKinds", "pack", "banner", "metadata", "expectedCounts", "demo", "test", "targetStack", "workflow",
     };
 
     public const int MaxBanner = 200;
@@ -125,6 +130,8 @@ public sealed record ProjectSettings
         if (target is not null && !Llm.TargetStacks.IsKnown(target))
             errors.Add($"targetStack '{target}' is not a target stack (e.g. java-spring, dotnet10, dotnet8, react-python)");
 
+        var workflow = ReadWorkflow(root, errors);
+
         if (errors.Count > 0) return (null, errors);
         return (new ProjectSettings
         {
@@ -136,6 +143,7 @@ public sealed record ProjectSettings
             Demo = demo,
             Test = test,
             TargetStack = target,
+            Workflow = workflow,
         }, Array.Empty<string>());
     }
 
@@ -221,6 +229,25 @@ public sealed record ProjectSettings
             }
         }
         return new ProjectMetadata { Tier = tier, KnowledgeHolder = holder, Wave = wave };
+    }
+
+    private static global::Astra.Api.Workflow.WorkflowSettings ReadWorkflow(JsonElement root, List<string> errors)
+    {
+        if (!root.TryGetProperty("workflow", out var w) || w.ValueKind == JsonValueKind.Null) return new();
+        if (w.ValueKind != JsonValueKind.Object)
+        {
+            errors.Add("workflow must be an object");
+            return new();
+        }
+        foreach (var p in w.EnumerateObject())
+            if (p.Name != "passThresholdPercent") errors.Add($"unknown field 'workflow.{p.Name}'");
+        if (w.TryGetProperty("passThresholdPercent", out var t) && t.ValueKind != JsonValueKind.Null)
+        {
+            if (t.ValueKind == JsonValueKind.Number && t.TryGetInt32(out var n) && n is >= 1 and <= 100)
+                return new global::Astra.Api.Workflow.WorkflowSettings { PassThresholdPercent = n };
+            errors.Add("workflow.passThresholdPercent must be a whole number from 1 to 100");
+        }
+        return new();
     }
 
     private static IReadOnlyDictionary<string, int> ReadCounts(JsonElement root, List<string> errors)
