@@ -28,7 +28,10 @@ New capability → a tool in `Copilot/CopilotToolRegistry.cs` (persona, mutating
 
 - **Schema**: no EF migrations. Startup applies additive raw SQL (`CREATE/ALTER … IF NOT EXISTS`) in
   `Program.cs`; a fresh database builds its schema from the model. Mirror every new column in `AppDbContext`.
-- **Anthropic calls** go through `Llm/AnthropicHttp.SendWithRetryAsync` + `AnthropicRateLimiter`, record an
+- **Anthropic calls** are built only with `AnthropicHttp.BuildMessagesRequest` / `AnthropicRoute.Prepare`, which pick the
+  route set in Platform → LLM: `direct` (Anthropic API key) or `foundry` (Claude in Azure AI Foundry, managed identity,
+  model ids mapped to deployments); a test fails if anything else sets `x-api-key`. They go through
+  `Llm/AnthropicHttp.SendWithRetryAsync` + `AnthropicRateLimiter`, record an
   `LlmCall` row priced by `ModelPricing.Estimate`, cache the system block, and use forced tool-use for
   structured output. Sonnet for anything signable and for the orchestrator; Haiku for survey digests and
   narration-scale calls.

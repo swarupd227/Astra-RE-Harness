@@ -30,7 +30,7 @@ public static class ProviderEndpoints
             var info = provider.Info;
             var flags = ParseFlags(info.ConfigVersion);
             var anth = anthropic.Value;
-            var endpointHost = ExtractHostname(anth.BaseUrl);
+            var endpointHost = ExtractHostname(AnthropicRoute.Endpoint(anth));
 
             // Surface the most recent extract prompt for the canonical
             // Fortran → .NET 8 path. When per-project pinning lands this
@@ -46,7 +46,8 @@ public static class ProviderEndpoints
                 {
                     name = info.Name,
                     displayName = DisplayName(info.Name),
-                    model = info.Model,
+                    model = info.Name == "anthropic" ? AnthropicRoute.ModelFor(anth, info.Model) : info.Model,
+                    route = info.Name == "anthropic" ? (AnthropicRoute.IsFoundry(anth) ? AnthropicRoute.Foundry : AnthropicRoute.Direct) : null,
                     endpointHostname = info.Name == "anthropic" ? endpointHost : null,
                     apiVersion = info.Name == "anthropic" ? anth.ApiVersion : null,
                     maxOutputTokens = info.Name == "anthropic" ? anth.MaxOutputTokens : (int?)null,

@@ -295,13 +295,7 @@ public sealed class ArchetypeAuthoringService
                 new Dictionary<string, object?> { ["role"] = "user", ["content"] = userPrompt },
             },
         };
-        using var req = new HttpRequestMessage(HttpMethod.Post, $"{_opts.BaseUrl}/v1/messages")
-        {
-            Content = new StringContent(JsonSerializer.Serialize(requestBody), Encoding.UTF8, "application/json"),
-        };
-        req.Headers.Add("x-api-key", _opts.ApiKey);
-        req.Headers.Add("anthropic-version", _opts.ApiVersion);
-        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        using var req = AnthropicRoute.Prepare(_opts, JsonSerializer.Serialize(requestBody), acceptJson: true);
 
         using var resp = await http.SendAsync(req, ct);
         var body = await resp.Content.ReadAsStringAsync(ct);

@@ -25,4 +25,20 @@ public sealed class AnthropicOptions
     /// </summary>
     public string ConfigVersion { get; set; } =
         "anthropic:zdr=true:no-train:no-retention:enterprise-endpoint";
+
+    /// <summary>
+    /// Where Claude is reached: <c>direct</c> (Anthropic's API with <see cref="ApiKey"/>, the default) or
+    /// <c>foundry</c> (Claude deployed in Azure AI Foundry at <see cref="FoundryEndpoint"/>, signed in with the API's
+    /// own Azure identity — no key). Switchable at run time from Platform → LLM; see <see cref="AnthropicRoute"/>.
+    /// </summary>
+    public string Route { get; set; } = AnthropicRoute.Direct;
+
+    /// <summary>The Foundry resource, e.g. <c>https://my-resource.services.ai.azure.com</c>.</summary>
+    public string FoundryEndpoint { get; set; } = "";
+
+    /// <summary>Foundry deployment names that stand in for each model family the platform asks for. A family with no
+    /// deployment of its own uses the Sonnet one.</summary>
+    public string FoundrySonnetDeployment { get; set; } = "claude-sonnet-4-6";
+    public string FoundryHaikuDeployment { get; set; } = "claude-haiku-4-5";
+    public string? FoundryOpusDeployment { get; set; }
 }

@@ -70,7 +70,7 @@ public sealed class QualityTriageService
 
     private string Model => _config["Quality:TriageModel"] is { Length: > 0 } m ? m : "claude-haiku-4-5-20251001";
 
-    private bool AiAvailable => _brain.Name == "anthropic" && !string.IsNullOrWhiteSpace(_anthropic.ApiKey)
+    private bool AiAvailable => _brain.Name == "anthropic" && AnthropicRoute.Ready(_anthropic)
                                 && _prompts.GetLatest("common", "quality", "triage") is not null;
 
     /// <summary>The finding of a quality run, read back from its metrics.</summary>

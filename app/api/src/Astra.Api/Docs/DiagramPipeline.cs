@@ -37,8 +37,6 @@ public sealed class DiagramPipeline
     private readonly string _sequencePrompt;
     private readonly IReadOnlyDictionary<string, string> _languageGuidance;
     private readonly AnthropicOptions _anthropic;
-    private readonly string _baseUrl;
-    private readonly string _apiVersion;
     private readonly ILogger<DiagramPipeline> _logger;
 
     public DiagramPipeline(
@@ -55,8 +53,6 @@ public sealed class DiagramPipeline
         // Shared mutable instance — the settings UI (Task #178) can swap the
         // key at runtime, so read ApiKey per call, never cache the string.
         _anthropic = anthropicOpts.Value;
-        _baseUrl = cfg.GetValue<string>("Llm:Anthropic:BaseUrl") ?? "https://api.anthropic.com";
-        _apiVersion = cfg.GetValue<string>("Llm:Anthropic:ApiVersion") ?? "2023-06-01";
 
         var candidates = new[]
         {
@@ -478,13 +474,7 @@ public sealed class DiagramPipeline
 
         var http = httpFactory.CreateClient("docs-summary");
         http.Timeout = TimeSpan.FromMinutes(3);
-        using var req = new HttpRequestMessage(HttpMethod.Post, $"{_baseUrl}/v1/messages")
-        {
-            Content = new StringContent(
-                JsonSerializer.Serialize(requestBody), Encoding.UTF8, "application/json"),
-        };
-        req.Headers.Add("x-api-key", _anthropic.ApiKey);
-        req.Headers.Add("anthropic-version", _apiVersion);
+        using var req = AnthropicRoute.Prepare(_anthropic, JsonSerializer.Serialize(requestBody), acceptJson: false);
 
         using var resp = await http.SendAsync(req, ct);
         var bodyText = await resp.Content.ReadAsStringAsync(ct);

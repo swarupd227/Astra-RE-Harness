@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Boxes, CheckCircle2, KeyRound, Loader2, PlugZap, RotateCcw, Save, ShieldCheck, XCircle,
+  Boxes, CheckCircle2, Cloud, KeyRound, Loader2, PlugZap, RotateCcw, Save, ShieldCheck, XCircle,
 } from 'lucide-react';
 import { api, ApiError, type LlmTestResult } from '@/lib/api';
 import { Card, CardBody, CardHeader } from '@/components/Card';
@@ -29,6 +29,8 @@ export function LlmSettingsPage() {
   const models = useQuery({ queryKey: ['llm-models'], queryFn: () => api.getLlmModels(30) });
 
   const [draftKey, setDraftKey] = useState('');
+  const [draftRoute, setDraftRoute] = useState<'direct' | 'foundry' | null>(null);
+  const [draftEndpoint, setDraftEndpoint] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<LlmTestResult | null>(null);
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ['llm-settings'] });
@@ -47,6 +49,21 @@ export function LlmSettingsPage() {
       setTestResult(null);
       invalidate();
     },
+  });
+  const saveRoute = useMutation({
+    mutationFn: (v: { route: 'direct' | 'foundry'; endpoint?: string }) => api.setLlmRoute(v.route, v.endpoint),
+    onSuccess: () => {
+      setDraftRoute(null);
+      setDraftEndpoint(null);
+      setTestResult(null);
+      invalidate();
+      qc.invalidateQueries({ queryKey: ['llm-models'] });
+    },
+  });
+  const testFoundry = useMutation({
+    mutationFn: (endpoint: string) => api.testFoundryRoute(endpoint),
+    onSuccess: (r) => setTestResult(r),
+    onError: () => setTestResult(null),
   });
   const test = useMutation({
     mutationFn: api.testLlmConnection,
@@ -71,9 +88,16 @@ export function LlmSettingsPage() {
   }
 
   const s = settings.data;
+  const route = s.route ?? 'direct';
+  const onFoundry = route === 'foundry';
+  const chosenRoute = draftRoute ?? route;
+  const endpointValue = draftEndpoint ?? s.foundry?.endpoint ?? '';
+  const routeChanged = chosenRoute !== route || (chosenRoute === 'foundry' && endpointValue.trim() !== (s.foundry?.endpoint ?? ''));
   const mutationError =
     (saveKey.error as ApiError | null) ??
     (clearKey.error as ApiError | null) ??
+    (saveRoute.error as ApiError | null) ??
+    (testFoundry.error as ApiError | null) ??
     (test.error as ApiError | null);
 
   return (
@@ -84,8 +108,8 @@ export function LlmSettingsPage() {
         </p>
         <h1 className="mt-1 text-h-lg font-semibold tracking-tight text-ink-primary">Model provider</h1>
         <p className="mt-2 max-w-2xl text-body text-ink-secondary">
-          The Anthropic API key used for extraction, generation, and documentation.
-          The key is write-only — once saved, the platform only ever shows a masked hint.
+          Where the platform reaches Claude for extraction, generation and documentation: directly with an Anthropic
+          API key, or through Azure AI Foundry with the API's own Azure identity (no key). Switch either way at any time.
         </p>
       </header>
 
@@ -110,8 +134,17 @@ export function LlmSettingsPage() {
               <dd className="mt-0.5 font-mono text-sm text-ink-primary">{s.model}</dd>
             </div>
             <div>
+              <dt className="label">Route</dt>
+              <dd className="mt-0.5 flex items-center gap-2 text-sm text-ink-primary" data-testid="llm-route-current">
+                {onFoundry ? 'Azure AI Foundry · managed identity' : 'Anthropic · API key'}
+                {onFoundry && s.foundry?.sendsModel && (
+                  <span className="font-mono text-caption text-ink-tertiary">sends {s.foundry.sendsModel}</span>
+                )}
+              </dd>
+            </div>
+            <div>
               <dt className="label">Endpoint</dt>
-              <dd className="mt-0.5 font-mono text-sm text-ink-primary">{s.baseUrl}</dd>
+              <dd className="mt-0.5 font-mono text-sm text-ink-primary">{s.endpoint ?? s.baseUrl}</dd>
             </div>
             <div>
               <dt className="label">API key</dt>
@@ -123,7 +156,9 @@ export function LlmSettingsPage() {
                       {s.keySource === 'database' ? 'set here' : 'from environment'}
                     </Badge>
                     {/* Whether it works, not just whether it is set: the same signal as the top-bar status dot. */}
-                    {s.keyRejected ? (
+                    {onFoundry ? (
+                      <Badge tone="neutral">kept, not used on the Foundry route</Badge>
+                    ) : s.keyRejected ? (
                       <Badge tone="failed" data-testid="llm-key-rejected">rejected by Anthropic — calls are failing</Badge>
                     ) : (
                       <Badge tone="success">working</Badge>
@@ -141,8 +176,8 @@ export function LlmSettingsPage() {
             <Button
               variant="secondary"
               onClick={() => test.mutate()}
-              disabled={!isAdmin || !s.keyConfigured || test.isPending}
-              title={!isAdmin ? 'Admin only' : !s.keyConfigured ? 'No key configured' : undefined}
+              disabled={!isAdmin || (!onFoundry && !s.keyConfigured) || test.isPending}
+              title={!isAdmin ? 'Admin only' : !onFoundry && !s.keyConfigured ? 'No key configured' : undefined}
             >
               {test.isPending
                 ? <Loader2 className="h-4 w-4 animate-spin" />
@@ -181,7 +216,10 @@ export function LlmSettingsPage() {
               </div>
             )}
             <p className="text-caption text-ink-tertiary">
-              Makes a zero-cost call to Anthropic's models endpoint with the key in use now{!isAdmin ? ' · Admin only' : ''}.
+              {onFoundry
+                ? 'Sends a one-token request to the Foundry deployment with the API\'s Azure identity'
+                : 'Makes a zero-cost call to Anthropic\'s models endpoint with the key in use now'}
+              {!isAdmin ? ' · Admin only' : ''}.
             </p>
           </div>
 
@@ -189,6 +227,95 @@ export function LlmSettingsPage() {
             <p className="mt-4 rounded border border-status-warn/40 bg-status-warn/10 px-3 py-2 text-sm text-status-warn">
               A key is saved, but the API started without one and is running the mock
               provider. Restart the API service to activate real Claude calls.
+            </p>
+          )}
+        </CardBody>
+      </Card>
+
+      {/* ── Route: direct Anthropic or Azure AI Foundry ────────────── */}
+      <Card data-testid="llm-route">
+        <CardHeader
+          title={<span className="flex items-center gap-2"><Cloud className="h-4 w-4 text-ink-tertiary" />Route to Claude</span>}
+          description="Both routes stay available; switching takes effect on the next call, with no restart."
+        />
+        <CardBody className="space-y-3">
+          <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Route to Claude">
+            {([
+              { id: 'direct', title: 'Anthropic API', note: 'Anthropic\'s API with the key below.' },
+              { id: 'foundry', title: 'Azure AI Foundry', note: 'Claude deployed in your Azure subscription; the API signs in with its managed identity, no key.' },
+            ] as const).map((o) => (
+              <button
+                key={o.id}
+                type="button"
+                role="radio"
+                aria-checked={chosenRoute === o.id}
+                disabled={!isAdmin}
+                onClick={() => setDraftRoute(o.id)}
+                data-testid={`llm-route-${o.id}`}
+                className={`rounded-md border px-3 py-2 text-left disabled:cursor-not-allowed ${
+                  chosenRoute === o.id ? 'border-volt bg-volt/10' : 'border-line-subtle hover:bg-sunken'
+                }`}
+              >
+                <span className="flex items-center gap-2 text-sm font-medium text-ink-primary">
+                  {o.title}
+                  {route === o.id && <Badge tone="success">in use</Badge>}
+                </span>
+                <span className="mt-0.5 block text-caption text-ink-tertiary">{o.note}</span>
+              </button>
+            ))}
+          </div>
+          {chosenRoute === 'foundry' && (
+            <div className="space-y-1">
+              <label className="label" htmlFor="llm-foundry-endpoint">Foundry endpoint</label>
+              <input
+                id="llm-foundry-endpoint"
+                value={endpointValue}
+                onChange={(e) => setDraftEndpoint(e.target.value)}
+                disabled={!isAdmin}
+                placeholder="https://my-resource.services.ai.azure.com"
+                className="w-full rounded border border-line-subtle bg-raised px-3 py-2 font-mono text-sm text-ink-primary placeholder:text-ink-tertiary focus:border-brand focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                data-testid="llm-foundry-endpoint"
+              />
+              {s.foundry && (
+                <p className="font-mono text-caption text-ink-tertiary">
+                  deployments: Sonnet → {s.foundry.deployments.sonnet} · Haiku → {s.foundry.deployments.haiku} · Opus → {s.foundry.deployments.opus}
+                </p>
+              )}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="primary"
+              onClick={() => saveRoute.mutate({ route: chosenRoute, endpoint: chosenRoute === 'foundry' ? endpointValue.trim() : undefined })}
+              disabled={!isAdmin || !routeChanged || saveRoute.isPending}
+              data-testid="llm-route-save"
+            >
+              {saveRoute.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              Use this route
+            </Button>
+            {chosenRoute === 'foundry' && !onFoundry && (
+              <Button
+                variant="secondary"
+                onClick={() => testFoundry.mutate(endpointValue.trim())}
+                disabled={!isAdmin || endpointValue.trim().length === 0 || testFoundry.isPending}
+                data-testid="llm-route-test-foundry"
+              >
+                {testFoundry.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <PlugZap className="h-4 w-4" />}
+                Test Foundry first
+              </Button>
+            )}
+            <span className="text-caption text-ink-tertiary">
+              {isAdmin ? 'Then press Test connection above to prove it.' : 'Only an Admin can change the route.'}
+            </span>
+          </div>
+          {testFoundry.isSuccess && testResult && (
+            <p
+              className={`text-sm ${testResult.ok ? 'text-status-ok' : 'text-status-fail'}`}
+              data-testid="llm-route-test-result"
+            >
+              {testResult.ok
+                ? `Foundry answered in ${testResult.latencyMs} ms (${testResult.models?.join(', ') ?? 'deployment'}). Nothing has changed yet.`
+                : testResult.error}
             </p>
           )}
         </CardBody>

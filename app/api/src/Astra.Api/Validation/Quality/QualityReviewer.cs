@@ -54,7 +54,7 @@ public sealed class QualityReviewer
         _log = log;
     }
 
-    public bool Available => _brain.Name == "anthropic" && !string.IsNullOrWhiteSpace(_anthropic.ApiKey)
+    public bool Available => _brain.Name == "anthropic" && AnthropicRoute.Ready(_anthropic)
                              && _prompts.GetLatest("common", "quality", "code-review") is not null;
 
     public async Task<QualityReviewResult> ReviewAsync(

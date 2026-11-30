@@ -237,13 +237,7 @@ public sealed class DocsExtractionService
             },
         };
 
-        using var req = new HttpRequestMessage(HttpMethod.Post, $"{_opts.BaseUrl}/v1/messages")
-        {
-            Content = new StringContent(
-                JsonSerializer.Serialize(requestBody), Encoding.UTF8, "application/json"),
-        };
-        req.Headers.Add("x-api-key", _opts.ApiKey);
-        req.Headers.Add("anthropic-version", _opts.ApiVersion);
+        using var req = AnthropicRoute.Prepare(_opts, JsonSerializer.Serialize(requestBody), acceptJson: false);
 
         using var resp = await _http.SendAsync(req, ct);
         var bodyText = await resp.Content.ReadAsStringAsync(ct);

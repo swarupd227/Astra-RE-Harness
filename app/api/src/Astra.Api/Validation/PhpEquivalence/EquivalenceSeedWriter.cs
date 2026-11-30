@@ -60,7 +60,7 @@ public sealed class EquivalenceSeedWriter
 
     private PromptLibrary.LoadedPrompt? Prompt => _prompts.GetLatest("common", "equivalence", "db-seeds");
 
-    public bool Available => _brain.Name == "anthropic" && !string.IsNullOrWhiteSpace(_anthropic.ApiKey) && Prompt is not null;
+    public bool Available => _brain.Name == "anthropic" && AnthropicRoute.Ready(_anthropic) && Prompt is not null;
 
     /// <summary>The cache key: what the seeds depend on.</summary>
     public string CacheKey(string specJson, string schemaSql, IEnumerable<PhpEquivalenceVectors.EqVector> vectors)

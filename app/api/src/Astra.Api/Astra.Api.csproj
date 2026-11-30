@@ -46,6 +46,8 @@
     <!-- Native Azure Blob Storage (alternate IBlobClient backend — see
          Storage/AzureBlobStorageClient.cs) -->
     <PackageReference Include="Azure.Storage.Blobs" Version="12.23.0" />
+    <!-- Claude through Azure AI Foundry signs in with the API's managed identity (Llm/AnthropicRoute.cs). -->
+    <PackageReference Include="Azure.Identity" Version="1.13.2" />
 
     <!-- Serilog -->
     <PackageReference Include="Serilog.AspNetCore" Version="10.0.0" />

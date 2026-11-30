@@ -159,15 +159,7 @@ public sealed class AnthropicLlmProvider : ILlmProvider
             },
         };
 
-        using var req = new HttpRequestMessage(HttpMethod.Post, $"{_opts.BaseUrl}/v1/messages")
-        {
-            Content = new StringContent(
-                JsonSerializer.Serialize(requestBody),
-                Encoding.UTF8,
-                "application/json"),
-        };
-        req.Headers.Add("x-api-key", _opts.ApiKey);
-        req.Headers.Add("anthropic-version", _opts.ApiVersion);
+        using var req = AnthropicRoute.Prepare(_opts, JsonSerializer.Serialize(requestBody), acceptJson: false);
 
         // Phase 15.2 — the process-wide limiter gates every Anthropic call
         // and learns from the rate-limit headers on the way back. The lease

@@ -246,16 +246,7 @@ public sealed class HarmonisationPipeline
                 new Dictionary<string, object?> { ["role"] = "user", ["content"] = userPrompt },
             },
         };
-        using var req = new HttpRequestMessage(HttpMethod.Post, $"{_anthropicOpts.BaseUrl}/v1/messages")
-        {
-            Content = new StringContent(
-                JsonSerializer.Serialize(requestBody),
-                Encoding.UTF8,
-                "application/json"),
-        };
-        req.Headers.Add("x-api-key", _anthropicOpts.ApiKey);
-        req.Headers.Add("anthropic-version", _anthropicOpts.ApiVersion);
-        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        using var req = AnthropicRoute.Prepare(_anthropicOpts, JsonSerializer.Serialize(requestBody), acceptJson: true);
 
         using var resp = await _http.SendAsync(req, ct);
         var body = await resp.Content.ReadAsStringAsync(ct);

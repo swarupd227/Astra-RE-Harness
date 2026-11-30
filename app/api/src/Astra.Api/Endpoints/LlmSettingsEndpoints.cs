@@ -17,7 +17,13 @@ namespace Astra.Api.Endpoints;
 ///   GET    /api/v1/settings/llm        → provider status (key always masked)
 ///   PUT    /api/v1/settings/llm/key    (admin) → store key, apply live
 ///   DELETE /api/v1/settings/llm/key    (admin) → drop override, revert to env
-///   POST   /api/v1/settings/llm/test   (admin) → live call to Anthropic /v1/models
+///   POST   /api/v1/settings/llm/test   (admin) → live call on the current route
+///   PUT    /api/v1/settings/llm/route  (admin) → direct Anthropic or Azure AI Foundry, applied live
+///
+/// Two routes to Claude (<see cref="AnthropicRoute"/>), both always available: <c>direct</c> (Anthropic's API with the
+/// key) and <c>foundry</c> (Claude deployed in Azure AI Foundry, signed in with the API's managed identity — no key).
+/// The chosen route is stored in platform_configs ("llm.anthropic.route") and applied to the same shared options, so
+/// switching either way takes effect on the next call. The key stays stored while Foundry is in use.
 ///
 /// The key set here is stored in platform_configs (key "llm.anthropic.apiKey")
 /// and applied to the process-wide <see cref="AnthropicOptions"/> instance,
@@ -32,6 +38,7 @@ namespace Astra.Api.Endpoints;
 public static class LlmSettingsEndpoints
 {
     private const string ConfigKey = "llm.anthropic.apiKey";
+    private const string RouteConfigKey = "llm.anthropic.route";
 
     // ── startup: apply a previously stored key ───────────────────────
     public static async Task ApplyStoredLlmKeyAsync(WebApplication app)
@@ -39,6 +46,7 @@ public static class LlmSettingsEndpoints
         using var scope = app.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         if (!await db.Database.CanConnectAsync()) return;
+        await ApplyStoredRouteAsync(app, db);
 
         string? key = null;
         try
@@ -61,6 +69,47 @@ public static class LlmSettingsEndpoints
         opts.ApiKey = key;
         app.Services.GetRequiredService<LlmKeyState>().OverrideActive = true;
         Log.Information("LLM API key override loaded from platform config (source=database).");
+    }
+
+    /// <summary>The route chosen in Platform → LLM (direct or Foundry), applied over the configured one at start-up.</summary>
+    private static async Task ApplyStoredRouteAsync(WebApplication app, AppDbContext db)
+    {
+        try
+        {
+            var row = await db.PlatformConfigs.AsNoTracking().FirstOrDefaultAsync(c => c.Key == RouteConfigKey);
+            if (row is null) return;
+            using var doc = JsonDocument.Parse(row.ValueJson);
+            var opts = app.Services.GetRequiredService<IOptions<AnthropicOptions>>().Value;
+            if (doc.RootElement.TryGetProperty("route", out var r) && r.GetString() is { } route
+                && (route == AnthropicRoute.Direct || route == AnthropicRoute.Foundry))
+                opts.Route = route;
+            if (doc.RootElement.TryGetProperty("foundryEndpoint", out var e) && e.GetString() is { Length: > 0 } endpoint)
+                opts.FoundryEndpoint = endpoint;
+            Log.Information("LLM route loaded from platform config: {Route} ({Endpoint}).", opts.Route, AnthropicRoute.Endpoint(opts));
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Could not load the stored LLM route; using the configured one.");
+        }
+    }
+
+    /// <summary>Why a route change is refused, or null when it is valid.</summary>
+    internal static string? RouteRefusal(string route, string? foundryEndpoint)
+    {
+        if (route != AnthropicRoute.Direct && route != AnthropicRoute.Foundry)
+            return "The route must be direct (Anthropic API key) or foundry (Azure AI Foundry).";
+        if (route == AnthropicRoute.Foundry)
+        {
+            if (string.IsNullOrWhiteSpace(foundryEndpoint))
+                return "Give the Foundry resource's endpoint, e.g. https://my-resource.services.ai.azure.com.";
+            if (!Uri.TryCreate(foundryEndpoint, UriKind.Absolute, out var uri) || uri.Scheme != "https"
+                || !(uri.Host.EndsWith(".services.ai.azure.com", StringComparison.OrdinalIgnoreCase)
+                     || uri.Host.EndsWith(".cognitiveservices.azure.com", StringComparison.OrdinalIgnoreCase)
+                     || uri.Host.EndsWith(".openai.azure.com", StringComparison.OrdinalIgnoreCase))
+                || uri.AbsolutePath.Trim('/').Length > 0)
+                return "The Foundry endpoint must be the resource's https address with no path, e.g. https://my-resource.services.ai.azure.com.";
+        }
+        return null;
     }
 
     // ── endpoints ────────────────────────────────────────────────────
@@ -127,6 +176,48 @@ public static class LlmSettingsEndpoints
                 .OrderByDescending(x => x.calls)
                 .ToList();
             return Results.Ok(new { days = window, configured, used });
+        });
+
+        // Direct Anthropic (key) or Azure AI Foundry (managed identity): switchable either way, live.
+        app.MapPut("/api/v1/settings/llm/route", async (
+            LlmRouteRequest body,
+            AppDbContext db,
+            IOptions<AnthropicOptions> opts,
+            LlmKeyState state,
+            ILlmProvider provider,
+            IConfiguration config,
+            AnthropicRateLimiter limiter,
+            DevPersonaContext actor,
+            IAuditLogger audit,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            if (actor.Persona != Persona.Admin) return Forbid();
+            var route = (body.Route ?? "").Trim().ToLowerInvariant();
+            var endpoint = route == AnthropicRoute.Foundry
+                ? (string.IsNullOrWhiteSpace(body.FoundryEndpoint) ? opts.Value.FoundryEndpoint : body.FoundryEndpoint.Trim().TrimEnd('/'))
+                : opts.Value.FoundryEndpoint;
+            if (RouteRefusal(route, endpoint) is { } refusal) return BadRequest("llm_route.invalid", refusal);
+
+            var row = await db.PlatformConfigs.FirstOrDefaultAsync(c => c.Key == RouteConfigKey, ct);
+            if (row is null)
+            {
+                row = new PlatformConfig { Key = RouteConfigKey };
+                db.PlatformConfigs.Add(row);
+            }
+            row.ValueJson = JsonSerializer.Serialize(new { route, foundryEndpoint = endpoint });
+            row.UpdatedAt = DateTimeOffset.UtcNow;
+            row.UpdatedByDisplay = actor.DisplayName;
+            await db.SaveChangesAsync(ct);
+
+            var previous = opts.Value.Route;
+            opts.Value.Route = route;
+            opts.Value.FoundryEndpoint = endpoint ?? "";
+            limiter.ClearAuthFailure();
+            Log.Information("LLM route set to {Route} ({Endpoint}) by {Actor}.", route, AnthropicRoute.Endpoint(opts.Value), actor.DisplayName);
+            await audit.LogAsync("llm.route_set", "platform_config", null, actor,
+                new { from = previous, to = route, endpoint = AnthropicRoute.Endpoint(opts.Value) }, http, ct);
+            return Results.Ok(BuildStatus(opts.Value, state, provider, config, limiter));
         });
 
         app.MapPut("/api/v1/settings/llm/key", async (
@@ -210,13 +301,30 @@ public static class LlmSettingsEndpoints
             return Results.Ok(BuildStatus(opts.Value, state, provider, config, limiter));
         });
 
+        // Tests the route in use, or — with ?route=foundry[&endpoint=…] — Foundry before switching to it (nothing changes).
         app.MapPost("/api/v1/settings/llm/test", async (
+            string? route,
+            string? endpoint,
             IOptions<AnthropicOptions> opts,
             IHttpClientFactory httpFactory,
             DevPersonaContext actor,
             CancellationToken ct) =>
         {
             if (actor.Persona != Persona.Admin) return Forbid();
+            if (string.Equals(route, AnthropicRoute.Foundry, StringComparison.OrdinalIgnoreCase) && !AnthropicRoute.IsFoundry(opts.Value))
+            {
+                var trialEndpoint = string.IsNullOrWhiteSpace(endpoint) ? opts.Value.FoundryEndpoint : endpoint.Trim().TrimEnd('/');
+                if (RouteRefusal(AnthropicRoute.Foundry, trialEndpoint) is { } refusal) return BadRequest("llm_route.invalid", refusal);
+                var trial = new AnthropicOptions
+                {
+                    Route = AnthropicRoute.Foundry, FoundryEndpoint = trialEndpoint!, Model = opts.Value.Model, ApiVersion = opts.Value.ApiVersion,
+                    FoundrySonnetDeployment = opts.Value.FoundrySonnetDeployment, FoundryHaikuDeployment = opts.Value.FoundryHaikuDeployment,
+                    FoundryOpusDeployment = opts.Value.FoundryOpusDeployment,
+                };
+                return Results.Ok(await TestFoundryAsync(trial, httpFactory, ct));
+            }
+            if (AnthropicRoute.IsFoundry(opts.Value))
+                return Results.Ok(await TestFoundryAsync(opts.Value, httpFactory, ct));
 
             var key = opts.Value.ApiKey;
             if (string.IsNullOrWhiteSpace(key))
@@ -292,6 +400,51 @@ public static class LlmSettingsEndpoints
         return app;
     }
 
+    /// <summary>The Foundry route has no model list to read, so the test is one tiny real call (one output token) to the
+    /// Sonnet deployment: it proves the endpoint, the API's Azure identity and the deployment together.</summary>
+    private static async Task<object> TestFoundryAsync(AnthropicOptions opts, IHttpClientFactory httpFactory, CancellationToken ct)
+    {
+        var endpoint = AnthropicRoute.Endpoint(opts);
+        var http = httpFactory.CreateClient();
+        http.Timeout = TimeSpan.FromSeconds(30);
+        var body = JsonSerializer.Serialize(new
+        {
+            model = opts.Model,
+            max_tokens = 1,
+            messages = new[] { new { role = "user", content = "ping" } },
+        });
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            using var req = AnthropicRoute.Prepare(opts, body);
+            using var resp = await http.SendAsync(req, ct);
+            sw.Stop();
+            var text = await resp.Content.ReadAsStringAsync(ct);
+            if (resp.IsSuccessStatusCode)
+            {
+                string? model = null;
+                try { using var doc = JsonDocument.Parse(text); model = doc.RootElement.GetProperty("model").GetString(); } catch { }
+                return new { ok = true, latencyMs = sw.ElapsedMilliseconds, endpoint, route = AnthropicRoute.Foundry, models = new[] { model ?? opts.FoundrySonnetDeployment } };
+            }
+            var friendly = (int)resp.StatusCode switch
+            {
+                401 or 403 => $"Foundry refused the API's Azure identity (HTTP {(int)resp.StatusCode}): give the API's managed identity the 'Cognitive Services User' role on the Foundry resource.",
+                404 => $"Foundry has no deployment named '{AnthropicRoute.ModelFor(opts, opts.Model)}' at this endpoint (HTTP 404).",
+                429 => "Rate limited (HTTP 429): the deployment works but its capacity is used up.",
+                _ => $"Foundry returned HTTP {(int)resp.StatusCode}.",
+            };
+            return new { ok = false, latencyMs = sw.ElapsedMilliseconds, endpoint, route = AnthropicRoute.Foundry, error = friendly };
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or Azure.Identity.AuthenticationFailedException or Azure.Identity.CredentialUnavailableException)
+        {
+            sw.Stop();
+            var why = ex is Azure.Identity.CredentialUnavailableException or Azure.Identity.AuthenticationFailedException
+                ? $"The API has no Azure identity to sign in to Foundry with ({ex.GetType().Name}): turn on its managed identity."
+                : $"Could not reach {endpoint}: {ex.Message}";
+            return new { ok = false, latencyMs = sw.ElapsedMilliseconds, endpoint, route = AnthropicRoute.Foundry, error = why };
+        }
+    }
+
     // ── helpers ──────────────────────────────────────────────────────
     private static object BuildStatus(
         AnthropicOptions opts, LlmKeyState state, ILlmProvider provider, IConfiguration config, AnthropicRateLimiter limiter)
@@ -304,6 +457,7 @@ public static class LlmSettingsEndpoints
             _ => "mock",
         };
         var keyConfigured = !string.IsNullOrWhiteSpace(opts.ApiKey);
+        var foundry = AnthropicRoute.IsFoundry(opts);
         var keySource = state.OverrideActive
             ? "database"
             : string.IsNullOrWhiteSpace(state.BootKey) ? "none" : "environment";
@@ -313,13 +467,23 @@ public static class LlmSettingsEndpoints
             configuredProvider,
             activeProvider,
             model = opts.Model,
+            // Where calls go now: direct (Anthropic, key) or foundry (Azure AI Foundry, managed identity).
+            route = foundry ? AnthropicRoute.Foundry : AnthropicRoute.Direct,
+            endpoint = AnthropicRoute.Endpoint(opts),
+            foundry = new
+            {
+                endpoint = opts.FoundryEndpoint,
+                configured = !string.IsNullOrWhiteSpace(opts.FoundryEndpoint),
+                deployments = new { sonnet = opts.FoundrySonnetDeployment, haiku = opts.FoundryHaikuDeployment, opus = opts.FoundryOpusDeployment ?? opts.FoundrySonnetDeployment },
+                sendsModel = foundry ? AnthropicRoute.ModelFor(opts, opts.Model) : null,
+            },
             baseUrl = string.IsNullOrWhiteSpace(opts.BaseUrl) ? "https://api.anthropic.com" : opts.BaseUrl,
             keyConfigured,
             keySource,
             keyHint = Mask(opts.ApiKey),
             // Booted into mock fallback: singletons are bound to mock, so a
             // key set now only takes effect after an API restart.
-            requiresRestart = keyConfigured && configuredProvider == "anthropic" && activeProvider != "anthropic",
+            requiresRestart = AnthropicRoute.Ready(opts) && configuredProvider == "anthropic" && activeProvider != "anthropic",
             // Anthropic refused the key on the latest call that reached it (cleared by a success or a new key).
             keyRejected = limiter.LastAuthFailureAt is not null,
             keyRejectedAt = limiter.LastAuthFailureAt,
@@ -362,3 +526,5 @@ public sealed class LlmKeyState
 }
 
 public sealed record LlmKeyRequest(string? ApiKey);
+
+public sealed record LlmRouteRequest(string? Route, string? FoundryEndpoint);

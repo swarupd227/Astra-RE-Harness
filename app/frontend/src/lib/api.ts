@@ -1187,6 +1187,15 @@ export type LlmSettings = {
   /** Anthropic refused the key on the latest call that reached it. */
   keyRejected?: boolean;
   keyRejectedAt?: string | null;
+  /** Where calls go now: direct (Anthropic API key) or foundry (Azure AI Foundry, the API's managed identity). */
+  route?: 'direct' | 'foundry';
+  endpoint?: string;
+  foundry?: {
+    endpoint: string;
+    configured: boolean;
+    deployments: { sonnet: string; haiku: string; opus: string };
+    sendsModel: string | null;
+  };
 };
 export type LlmModelsInUse = {
   days: number;
@@ -1221,6 +1230,15 @@ export const api = {
     }),
   clearLlmKey: () => apiFetch<LlmSettings>('/api/v1/settings/llm/key', { method: 'DELETE' }),
   testLlmConnection: () => apiFetch<LlmTestResult>('/api/v1/settings/llm/test', { method: 'POST' }),
+  /** Test Azure AI Foundry before switching to it: nothing changes. */
+  testFoundryRoute: (endpoint: string) =>
+    apiFetch<LlmTestResult>(`/api/v1/settings/llm/test?route=foundry&endpoint=${encodeURIComponent(endpoint)}`, { method: 'POST' }),
+  // Direct Anthropic (key) or Azure AI Foundry (managed identity): switchable either way, applied live.
+  setLlmRoute: (route: 'direct' | 'foundry', foundryEndpoint?: string) =>
+    apiFetch<LlmSettings>('/api/v1/settings/llm/route', {
+      method: 'PUT',
+      body: JSON.stringify({ route, foundryEndpoint }),
+    }),
 
   // Phase #4 / value-add #1: provider trust signals
   getProviderSettings: () => apiFetch<ProviderSettings>('/api/v1/providers/settings'),

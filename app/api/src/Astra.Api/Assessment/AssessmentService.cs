@@ -334,7 +334,7 @@ public sealed class AssessmentService
             : candidateTargets.FirstOrDefault() ?? model.Recommendation.TargetStack ?? "dotnet8";
 
         var loaded = _prompts.GetLatest("common", "dotnet8", "assessment");
-        if (_brain.Name != "anthropic" || loaded is null || string.IsNullOrWhiteSpace(_anthropic.ApiKey))
+        if (_brain.Name != "anthropic" || loaded is null || !AnthropicRoute.Ready(_anthropic))
             return new Narrative(model.Recommendation.Mode, fallbackTarget, model.Recommendation.Summary,
                 DeterministicNarrative(facts, model, fallbackTarget), "deterministic", null);
 

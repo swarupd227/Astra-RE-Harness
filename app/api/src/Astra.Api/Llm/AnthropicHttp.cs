@@ -18,17 +18,10 @@ public static class AnthropicHttp
 {
     public const int DefaultMaxAttempts = 5;
 
-    public static HttpRequestMessage BuildMessagesRequest(AnthropicOptions opts, string bodyJson)
-    {
-        var req = new HttpRequestMessage(HttpMethod.Post, $"{opts.BaseUrl}/v1/messages")
-        {
-            Content = new StringContent(bodyJson, Encoding.UTF8, "application/json"),
-        };
-        req.Headers.Add("x-api-key", opts.ApiKey);
-        req.Headers.Add("anthropic-version", opts.ApiVersion);
-        req.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
-        return req;
-    }
+    /// <summary>A Messages API request on the current route (direct Anthropic or Azure AI Foundry): see
+    /// <see cref="AnthropicRoute"/>, which sets the address, the credentials and the model id.</summary>
+    public static HttpRequestMessage BuildMessagesRequest(AnthropicOptions opts, string bodyJson) =>
+        AnthropicRoute.Prepare(opts, bodyJson);
 
     /// <summary>
     /// Send with retry. Returns the response body on 2xx; throws

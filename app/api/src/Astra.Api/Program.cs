@@ -123,8 +123,8 @@ switch (llmProvider)
         break;
     case "anthropic":
     {
-        var anthropicKey = builder.Configuration.GetValue<string>("Llm:Anthropic:ApiKey");
-        if (string.IsNullOrWhiteSpace(anthropicKey))
+        // A key (direct route) or a Foundry endpoint (Azure route, no key) makes Claude reachable.
+        if (!Astra.Api.Llm.AnthropicRoute.Configured(builder.Configuration))
         {
             Log.Warning(
                 "Llm:Provider=anthropic but Llm:Anthropic:ApiKey is empty. " +
@@ -150,7 +150,7 @@ switch (llmProvider)
 // so the survey → cluster pipeline still runs offline.
 builder.Services.Configure<Astra.Api.Llm.PatternAnalysis.SurveyOptions>(builder.Configuration.GetSection("Llm:Survey"));
 builder.Services.AddHttpClient("anthropic-survey", c => c.Timeout = TimeSpan.FromMinutes(3));
-if (llmProvider == "anthropic" && !string.IsNullOrWhiteSpace(builder.Configuration.GetValue<string>("Llm:Anthropic:ApiKey")))
+if (llmProvider == "anthropic" && Astra.Api.Llm.AnthropicRoute.Configured(builder.Configuration))
     builder.Services.AddSingleton<Astra.Api.Llm.PatternAnalysis.ISurveyProvider, Astra.Api.Llm.PatternAnalysis.AnthropicSurveyProvider>();
 else
     builder.Services.AddSingleton<Astra.Api.Llm.PatternAnalysis.ISurveyProvider, Astra.Api.Llm.PatternAnalysis.MockSurveyProvider>();
@@ -168,7 +168,7 @@ builder.Services.AddHostedService<Astra.Api.Llm.PatternAnalysis.PatternAnalysisR
 // offline and in e2e.
 builder.Services.Configure<Astra.Api.Copilot.CopilotOptions>(builder.Configuration.GetSection("Llm:Copilot"));
 builder.Services.AddHttpClient("anthropic-copilot", c => c.Timeout = TimeSpan.FromMinutes(5));
-if (llmProvider == "anthropic" && !string.IsNullOrWhiteSpace(builder.Configuration.GetValue<string>("Llm:Anthropic:ApiKey")))
+if (llmProvider == "anthropic" && Astra.Api.Llm.AnthropicRoute.Configured(builder.Configuration))
     builder.Services.AddSingleton<Astra.Api.Copilot.ICopilotBrain, Astra.Api.Copilot.AnthropicCopilotBrain>();
 else
     builder.Services.AddSingleton<Astra.Api.Copilot.ICopilotBrain, Astra.Api.Copilot.MockCopilotBrain>();
@@ -314,8 +314,7 @@ switch (scaffoldProvider.ToLowerInvariant())
         break;
     case "anthropic":
     {
-        var scaffoldKey = builder.Configuration.GetValue<string>("Llm:Anthropic:ApiKey");
-        if (string.IsNullOrWhiteSpace(scaffoldKey))
+        if (!Astra.Api.Llm.AnthropicRoute.Configured(builder.Configuration))
         {
             Log.Warning(
                 "Llm:ScaffoldProvider=anthropic but Llm:Anthropic:ApiKey is empty. " +
