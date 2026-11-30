@@ -77,9 +77,9 @@ public sealed class AssemblyEquivalenceService
                 _bus.Progress(runId, AssemblyService.Agent, "equivalence", done++, units.Count, results.Count(r => r.Status == "FAILED"));
                 var spec = await db.Specs.AsNoTracking().Include(s => s.Subroutine).ThenInclude(s => s!.SourceFile)
                     .Where(s => s.SubroutineId == unitId && s.State == "SIGNED").FirstOrDefaultAsync(ct);
-                if (spec?.Subroutine?.SourceFile is null || WorkbookContract.FromSpec(spec.SpecJson.RootElement).IsEmpty)
+                if (spec?.Subroutine?.SourceFile is null || WorkbookContract.FromSpec(spec.SpecJson.RootElement) is { IsEmpty: true } or { HasNothingToCompare: true })
                 {
-                    results.Add(new(unitId, unitName, "SKIPPED", "no signed workbook cell contract", null));
+                    results.Add(new(unitId, unitName, "SKIPPED", "no signed workbook cell contract with an output or outside request to compare", null));
                     continue;
                 }
                 var contractPath = $"backend/{package.Replace('.', '/')}/app/contract.py";

@@ -36,6 +36,12 @@ public sealed record WorkbookContract(
 
     public bool IsEmpty => Inputs.Count == 0 && Selections.Count == 0 && Outputs.Count == 0;
 
+    /// <summary>
+    /// Nothing a run could check: no output and no outside request. Inputs alone (a helper's claim that lists the cells
+    /// its caller passes it) give the gate nothing to compare, so such a contract asks for no entry point and no run.
+    /// </summary>
+    public bool HasNothingToCompare => Outputs.Count == 0 && Requests.Count == 0;
+
     private static readonly Regex CellRef = new(@"^\$?(?<col>[A-Za-z]{1,3})\$?(?<row>\d+)$", RegexOptions.Compiled);
     private static readonly Regex RowExpr = new(@"^\s*row\s*(?:(?<op>[+-])\s*(?<n>\d+))?\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex ColumnExpr = new(@"^\s*column\s+(?<col>[A-Za-z]{1,3})\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -100,6 +106,7 @@ public sealed record WorkbookContract(
     {
         if (spec.ValueKind != JsonValueKind.Object || !spec.TryGetProperty("workbook_cell_contracts", out var w)
             || w.ValueKind != JsonValueKind.Array || w.GetArrayLength() == 0) return null;
+        if (FromSpec(spec).HasNothingToCompare) return null;
         var text = readFile("backend/app/contract.py");
         if (text is null)
             return "backend/app/contract.py is missing. The signed spec has a workbook cell contract, so the package must add " +

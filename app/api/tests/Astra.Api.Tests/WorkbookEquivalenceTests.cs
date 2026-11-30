@@ -221,6 +221,22 @@ public class WorkbookEquivalenceTests
     }
 
     [Fact]
+    public void A_contract_with_inputs_only_has_nothing_to_compare_and_asks_for_no_entry_point()
+    {
+        // A helper's claim listing the cells its caller passes it: no output, no outside request.
+        var spec = JsonDocument.Parse("""
+            {"workbook_cell_contracts":[{"id":"WCC-1","inputs":[
+              {"field":"destination","sheet":"1. Rating Dashboard","cell":"C9","type":"choice","allowed":["USA","Europe"]}],
+             "selections":[],"outputs":[]}]}
+            """).RootElement;
+        var c = WorkbookContract.FromSpec(spec);
+        Assert.False(c.IsEmpty);
+        Assert.True(c.HasNothingToCompare);
+        Assert.Null(WorkbookContract.EntryPointProblem(spec, _ => null));
+        Assert.False(Contract().HasNothingToCompare);
+    }
+
+    [Fact]
     public void Live_a_case_the_real_service_refuses_is_the_sources_behaviour_when_the_request_was_the_sources()
     {
         var c = Contract();

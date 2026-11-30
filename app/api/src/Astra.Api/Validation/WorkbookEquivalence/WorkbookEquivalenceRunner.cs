@@ -71,6 +71,10 @@ public sealed class WorkbookEquivalenceRunner
             return Skip("equivalence.no_cell_contract",
                 $"The signed spec of `{routine}` has no workbook cell contract, so there is nothing to compare cell by cell. " +
                 "Extract it again (the workbook prompt v2 states the cells and any outside request), review and sign it, then run equivalence.");
+        if (contract.HasNothingToCompare)
+            return Skip("equivalence.nothing_to_compare",
+                $"The cell contract of `{routine}` names no output and no outside request, so there is nothing to compare: " +
+                "its behaviour is checked through the routine that calls it.");
         t.AppendLine($"contract {string.Join(", ", contract.ClaimIds)}: {contract.Inputs.Count} inputs, {contract.Selections.Count} selection lists, " +
                      $"{contract.Outputs.Count} outputs, {contract.Requests.Count} outside requests");
 

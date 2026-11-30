@@ -142,7 +142,12 @@ Rules:
     claim (two only if the routine has two unrelated forms) listing, as
     data, every cell the routine reads as an input, every Yes/No selection
     list it reads, and every output it writes or that the workbook
-    computes from what it writes. Rules:
+    computes from what it writes. Only cells THIS routine's own code
+    reads or writes (its own Range/Cells/named-cell references) belong
+    here: a helper that only receives values as parameters and returns a
+    result reads no cells, so it has NO cell contract
+    (`"workbook_cell_contracts": []`) — never list a caller's cells "for
+    completeness". Rules:
     - `field` is a snake_case business name (`trip_cost`, `departure_month`)
       used unchanged by the migrated application; `sheet` and `cell` are
       exact (`"1. Rating Dashboard"`, `"C5"`), taken from the code's
@@ -269,7 +274,7 @@ formula); 0-3 on_error_handlers; 0-3 com_interop_contracts (only for
 things outside the workbook); 0-3 event_handler_contracts (1+ for a
 control or workbook event); 1-5 side_effects; 2-5 edge_cases; 1-4
 open_questions; exactly 1 workbook_cell_contracts claim for a routine
-that reads or writes cells; 1 outside_requests claim per outside call. Use `confidence` honestly.
+whose own code reads or writes cells, and none for one that does not; 1 outside_requests claim per outside call. Use `confidence` honestly.
 
 ## COM ProgID registry (for objects outside the workbook)
 
