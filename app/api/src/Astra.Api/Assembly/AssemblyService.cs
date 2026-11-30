@@ -17,7 +17,8 @@ public sealed record AssemblyRequest(
     IReadOnlyList<Guid>? UnitIds = null,
     string? TargetStack = null,
     bool RequireTests = false,
-    string? Name = null);
+    string? Name = null,
+    string? OverrideReason = null);
 
 /// <summary>A unit the request matched but the application could not include, and why.</summary>
 public sealed record ExcludedUnit(Guid UnitId, string UnitName, string SourcePath, string Reason);
@@ -59,10 +60,11 @@ public sealed class AssemblyService
     /// <summary>Creates the assembly row and starts the run; the run id is the assembly id.</summary>
     public async Task<ModuleAssembly> StartAsync(AppDbContext db, Corpus corpus, AssemblyRequest request, Persona persona, string displayName, CancellationToken ct)
     {
-        // The guided workflow (W1: a refusal is logged with the right next step, never enforced).
-        await _guard.CheckAsync(corpus.Id, new Workflow.GuardRequest(Workflow.WorkflowAction.StartAssembly,
-            request.UnitIds, request.WaveId, PathPrefix: request.PathPrefix),
+        // The guided workflow: refused (WorkflowRefusedException → 409 / tool failure) when out of order on an enforced project.
+        var verdict = await _guard.CheckAsync(corpus.Id, new Workflow.GuardRequest(Workflow.WorkflowAction.StartAssembly,
+            request.UnitIds, request.WaveId, PathPrefix: request.PathPrefix, OverrideReason: request.OverrideReason),
             new Auth.DevPersonaContext { Persona = persona, DisplayName = displayName, IsBypass = false }, ct);
+        if (verdict.Blocks) throw new Workflow.WorkflowRefusedException(verdict);
 
         var target = (request.TargetStack ?? "java-spring").Trim().ToLowerInvariant();
         string? waveName = null;

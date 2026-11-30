@@ -28,8 +28,16 @@ public static class ExtractionEndpoints
             Astra.Api.Auth.DevPersonaContext actor,
             CancellationToken ct) =>
         {
-            // The guided workflow (W1: a refusal is logged with the right next step, never enforced).
-            await guard.CheckAsync(null, new Astra.Api.Workflow.GuardRequest(Astra.Api.Workflow.WorkflowAction.ExtractSpec, new[] { id }), actor, ct);
+            // The guided workflow: an out-of-order extraction on an enforced project is refused with 409 and the next step
+            // (an Admin may override with X-Workflow-Override-Reason); otherwise a refusal is only logged.
+            var verdict = await guard.CheckAsync(null, new Astra.Api.Workflow.GuardRequest(Astra.Api.Workflow.WorkflowAction.ExtractSpec, new[] { id },
+                OverrideReason: Astra.Api.Workflow.WorkflowOverrides.Reason(ctx)), actor, ct);
+            if (verdict.Blocks)
+            {
+                ctx.Response.StatusCode = verdict.StatusCode;
+                await ctx.Response.WriteAsJsonAsync(verdict.RefusalBody(), ct);
+                return;
+            }
 
             ctx.Response.ContentType = "text/event-stream";
             ctx.Response.Headers["Cache-Control"] = "no-cache, no-transform";

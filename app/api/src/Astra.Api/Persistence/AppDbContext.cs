@@ -34,6 +34,8 @@ public sealed class AppDbContext : DbContext
     public DbSet<Notification> Notifications => Set<Notification>();
     public DbSet<NotificationRead> NotificationReads => Set<NotificationRead>();
     public DbSet<SpecFollow> SpecFollows => Set<SpecFollow>();
+    public DbSet<ProjectDecision> ProjectDecisions => Set<ProjectDecision>();
+    public DbSet<WorkflowDeferral> WorkflowDeferrals => Set<WorkflowDeferral>();
     public DbSet<PlatformConfig> PlatformConfigs => Set<PlatformConfig>();
     public DbSet<GoldenDatasetEntry> GoldenDatasetEntries => Set<GoldenDatasetEntry>();
     public DbSet<GoldenDatasetRun> GoldenDatasetRuns => Set<GoldenDatasetRun>();
@@ -669,6 +671,41 @@ public sealed class AppDbContext : DbContext
             b.HasIndex(x => x.UserKey);
         });
 
+        modelBuilder.Entity<ProjectDecision>(b =>
+        {
+            b.ToTable("project_decisions");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.Id).HasColumnName("id");
+            b.Property(x => x.CorpusId).HasColumnName("corpus_id");
+            b.Property(x => x.Version).HasColumnName("version");
+            b.Property(x => x.TargetStack).HasColumnName("target_stack").HasMaxLength(64).IsRequired();
+            b.Property(x => x.Mode).HasColumnName("mode").HasMaxLength(16).IsRequired();
+            b.Property(x => x.ScopeKind).HasColumnName("scope_kind").HasMaxLength(16).IsRequired();
+            b.Property(x => x.ScopeJson).HasColumnName("scope_json").IsRequired();
+            b.Property(x => x.UseTemplates).HasColumnName("use_templates");
+            b.Property(x => x.Rationale).HasColumnName("rationale").IsRequired();
+            b.Property(x => x.DecidedBy).HasColumnName("decided_by").HasMaxLength(160).IsRequired();
+            b.Property(x => x.DecidedByPersona).HasColumnName("decided_by_persona").HasMaxLength(32).IsRequired();
+            b.Property(x => x.DecidedAt).HasColumnName("decided_at");
+            b.Property(x => x.SupersededAt).HasColumnName("superseded_at");
+            b.Property(x => x.SupersededBy).HasColumnName("superseded_by");
+            b.HasIndex(x => new { x.CorpusId, x.DecidedAt });
+        });
+
+        modelBuilder.Entity<WorkflowDeferral>(b =>
+        {
+            b.ToTable("workflow_deferrals");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.Id).HasColumnName("id");
+            b.Property(x => x.CorpusId).HasColumnName("corpus_id");
+            b.Property(x => x.SubroutineId).HasColumnName("subroutine_id");
+            b.Property(x => x.Reason).HasColumnName("reason").IsRequired();
+            b.Property(x => x.DeferredBy).HasColumnName("deferred_by").HasMaxLength(160).IsRequired();
+            b.Property(x => x.DeferredByPersona).HasColumnName("deferred_by_persona").HasMaxLength(32).IsRequired();
+            b.Property(x => x.DeferredAt).HasColumnName("deferred_at");
+            b.Property(x => x.LiftedAt).HasColumnName("lifted_at");
+            b.HasIndex(x => new { x.CorpusId, x.SubroutineId });
+        });
         modelBuilder.Entity<SpecFollow>(b =>
         {
             b.ToTable("spec_follows");

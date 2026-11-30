@@ -94,10 +94,20 @@ public static class ScaffoldEndpoints
             var subroutineName = spec?.Subroutine?.Name ?? "";
             var sourceLanguage = spec?.Subroutine?.SourceLanguage ?? "";
 
-            // The guided workflow (W1: a refusal is logged with the right next step, never enforced).
+            // The guided workflow: out-of-order code generation on an enforced project is refused with 409 and the next
+            // step (an Admin may override with X-Workflow-Override-Reason); otherwise a refusal is only logged.
             if (spec is not null)
-                await ctx.RequestServices.GetRequiredService<Astra.Api.Workflow.WorkflowGuard>().CheckAsync(null,
-                    new Astra.Api.Workflow.GuardRequest(Astra.Api.Workflow.WorkflowAction.GenerateScaffold, new[] { spec.SubroutineId }), persona, ct);
+            {
+                var verdict = await ctx.RequestServices.GetRequiredService<Astra.Api.Workflow.WorkflowGuard>().CheckAsync(null,
+                    new Astra.Api.Workflow.GuardRequest(Astra.Api.Workflow.WorkflowAction.GenerateScaffold, new[] { spec.SubroutineId },
+                        OverrideReason: Astra.Api.Workflow.WorkflowOverrides.Reason(ctx)), persona, ct);
+                if (verdict.Blocks)
+                {
+                    ctx.Response.StatusCode = verdict.StatusCode;
+                    await ctx.Response.WriteAsJsonAsync(verdict.RefusalBody(), ct);
+                    return;
+                }
+            }
 
             // Phase 10.3.b — when no targetStack is supplied, pick a sensible
             // default based on which target stacks actually have archetypes

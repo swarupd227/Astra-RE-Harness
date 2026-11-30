@@ -21,13 +21,15 @@ public sealed record WorkRunRequest(
     IReadOnlyDictionary<string, int>? Caps = null,
     Guid? ConversationId = null,
     Guid? MigrationWaveId = null,
-    bool Regenerate = false);
+    bool Regenerate = false,
+    string? OverrideReason = null);
 
 public sealed record WorkRunPreview(PlanResult Plan, IReadOnlyDictionary<string, int> Caps, IReadOnlyList<string> Warnings);
 
 public sealed record WaveSelection(MigrationPlan Plan, IReadOnlyList<MigrationWave> Waves, IReadOnlyList<(Guid SubroutineId, int Wave)> Routines);
 
-public sealed record WorkError(int Status, string Code, string Message);
+/// <param name="Workflow">Set when the workflow guard blocked the run: routes answer its 409 body, tools its reason and next step.</param>
+public sealed record WorkError(int Status, string Code, string Message, Workflow.GuardDecision? Workflow = null);
 
 public sealed record ReviewQueueItem(
     Guid SubroutineId, string Name, Guid SpecId, string SpecState, Guid CorpusId, string CorpusName,
@@ -193,9 +195,12 @@ public sealed class WorkRunService
         if (request.BudgetUsd is <= 0)
             return (null, null, new(400, "work.invalid_budget", "The cost ceiling must be more than zero."));
 
-        // The guided workflow (W1: a refusal is logged with the right next step, never enforced).
-        await _guard.CheckAsync(request.CorpusId, new Workflow.GuardRequest(Workflow.WorkflowAction.StartWorkRun,
-            request.Routines.Select(r => r.SubroutineId).ToList(), request.MigrationWaveId, request.Stages), actor, ct);
+        // The guided workflow: an out-of-order run on an enforced project is refused with the reason and the next step.
+        var verdict = await _guard.CheckAsync(request.CorpusId, new Workflow.GuardRequest(Workflow.WorkflowAction.StartWorkRun,
+            request.Routines.Select(r => r.SubroutineId).ToList(), request.MigrationWaveId, request.Stages,
+            OverrideReason: request.OverrideReason), actor, ct);
+        if (verdict.Blocks)
+            return (null, null, new(verdict.StatusCode, Workflow.WorkflowGuard.OutOfOrder, verdict.Message, verdict));
 
         var preview = await PreviewAsync(request, ct);
         if (preview.Plan.Items.Count == 0)

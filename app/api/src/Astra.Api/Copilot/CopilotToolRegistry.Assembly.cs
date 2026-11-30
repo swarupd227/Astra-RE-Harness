@@ -83,9 +83,17 @@ public sealed partial class CopilotToolRegistry
         }
 
         var request = new AssemblyRequest(Read(input, "pathPrefix"), waveId, unitIds.Count > 0 ? unitIds : null, target,
-            ReadBool(input, "requireTests"), Read(input, "name"));
-        var row = await ctx.Services.GetRequiredService<AssemblyService>()
-            .StartAsync(ctx.Db, corpus, request, ctx.Actor.Persona, ctx.Actor.DisplayName, ctx.Ct);
+            ReadBool(input, "requireTests"), Read(input, "name"), OverrideReasonOf(input));
+        Persistence.Entities.ModuleAssembly row;
+        try
+        {
+            row = await ctx.Services.GetRequiredService<AssemblyService>()
+                .StartAsync(ctx.Db, corpus, request, ctx.Actor.Persona, ctx.Actor.DisplayName, ctx.Ct);
+        }
+        catch (Astra.Api.Workflow.WorkflowRefusedException refused)
+        {
+            return WorkflowRefusal(refused.Decision);
+        }
         ctx.Services.GetRequiredService<Narrator>().Track(row.Id, ctx.ConversationId, AssemblyService.Agent, "assembly", row.Name, corpus.Id,
             ctx.Actor.Persona.ToString().ToLowerInvariant(), ctx.Actor.DisplayName);
         var props = new

@@ -64,11 +64,60 @@ public sealed record WorkflowSnapshot
     public IReadOnlyList<WorkflowAssembly> Assemblies { get; init; } = Array.Empty<WorkflowAssembly>();
     /// <summary>Pass threshold for a wave's build and its assembled tests, from the project settings (default 90).</summary>
     public int ThresholdPercent { get; init; } = WorkflowSettings.DefaultPassThresholdPercent;
-    /// <summary><c>Workflow:Enforce</c>. W1: refusals are only logged whatever this says.</summary>
-    public bool Enforce { get; init; }
+    /// <summary><c>Workflow:Enforce</c>, the global kill switch: false = nothing is enforced anywhere.</summary>
+    public bool EnforceGlobal { get; init; }
+    /// <summary>The project's <c>workflow.enforce</c> setting: false (every project older than W2) = log-only.</summary>
+    public bool EnforceProject { get; init; }
+    /// <summary>Whether a refusal actually stops a step on this project: both switches on.</summary>
+    public bool Enforce => EnforceGlobal && EnforceProject;
+    /// <summary>The Admin's active phase-2 decision, null when none is recorded.</summary>
+    public WorkflowDecision? Decision { get; init; }
+    /// <summary>Code units deferred out of the Specify gate (unit id → reason).</summary>
+    public IReadOnlyDictionary<Guid, string> Deferred { get; init; } = new Dictionary<Guid, string>();
+    /// <summary>How many times an Admin overrode the workflow on this project (<c>workflow.override</c> audit rows).</summary>
+    public int OverrideCount { get; init; }
+    /// <summary>Pattern templates (archetype proposals) for the multi-member pattern clusters; null = not read.</summary>
+    public WorkflowTemplates? Templates { get; init; }
 
     public int Docs(string kind) => DocCounts.TryGetValue(kind, out var n) ? n : 0;
+    public bool IsDeferred(Guid unit) => Deferred.ContainsKey(unit);
 }
+
+/// <summary>The recorded phase-2 decision, as the workflow shows it.</summary>
+/// <param name="Mode">canonical | faithful.</param>
+/// <param name="ScopeKind">all | modules | units.</param>
+/// <param name="Scope">Path prefixes (modules) or unit ids (units); empty for all.</param>
+public sealed record WorkflowDecision(
+    Guid Id,
+    int Version,
+    string TargetStack,
+    string Mode,
+    string ScopeKind,
+    IReadOnlyList<string> Scope,
+    bool UseTemplates,
+    string Rationale,
+    string DecidedBy,
+    DateTimeOffset DecidedAt)
+{
+    /// <summary>"java-spring · canonical · modules application/, model/ · pattern templates".</summary>
+    public string Label =>
+        $"{TargetStack} · {(Mode == "faithful" ? "faithful 1:1" : "canonical")} · "
+        + (ScopeKind switch
+        {
+            "modules" => $"module{(Scope.Count == 1 ? "" : "s")} {string.Join(", ", Scope.Take(5))}{(Scope.Count > 5 ? $" (+{Scope.Count - 5})" : "")}",
+            "units" => $"{Scope.Count} code unit{(Scope.Count == 1 ? "" : "s")}",
+            _ => "the whole project",
+        })
+        + (UseTemplates ? " · pattern templates" : " · no pattern templates");
+}
+
+/// <summary>
+/// The pattern templates the Plan gate reads when the decision uses them: the latest successful pattern run's clusters
+/// with more than one member, and the archetype proposals made for them (Phase 14 authoring).
+/// </summary>
+/// <param name="Proposed">Multi-member clusters with at least one proposal, whatever its state.</param>
+/// <param name="Approved">Multi-member clusters with a PRODUCTION (approved) proposal.</param>
+public sealed record WorkflowTemplates(int MultiMemberPatterns, int Proposed, int Approved);
 
 // ─── What the derivation produces ────────────────────────────────────────────────────────────────────────────────
 
@@ -131,13 +180,26 @@ public sealed record ProjectWorkflow(
     IReadOnlyList<WorkflowPhase> Phases,
     IReadOnlyList<WorkflowWaveStatus> Waves,
     WorkflowNextAction NextAction,
-    string Summary);
+    string Summary,
+    WorkflowDecision? Decision = null,
+    int OverrideCount = 0,
+    int DeferredCount = 0,
+    bool EnforceGlobal = false,
+    bool EnforceProject = false);
 
-/// <summary>Project setting: <c>{"workflow": {"passThresholdPercent": 90}}</c>.</summary>
+/// <summary>Project setting: <c>{"workflow": {"passThresholdPercent": 90, "enforce": true}}</c>.</summary>
 public sealed record WorkflowSettings
 {
     public const int DefaultPassThresholdPercent = 90;
     public int PassThresholdPercent { get; init; } = DefaultPassThresholdPercent;
+
+    /// <summary>
+    /// Whether the workflow guard refuses out-of-order steps on this project (W2). False when absent, so every project
+    /// that existed before W2 stays log-only (refusals are recorded, nothing is blocked); a project created from W2 on
+    /// is written with <c>true</c> (<see cref="Artefacts.ProjectSettings.ForNewProject"/>). The app setting
+    /// <c>Workflow:Enforce</c> is the global kill switch above it: when false, nothing is enforced anywhere.
+    /// </summary>
+    public bool Enforce { get; init; }
 }
 
 /// <summary>
@@ -164,6 +226,9 @@ public static class ProjectWorkflowDeriver
     };
 
     public const int Intake = 0, Understand = 1, Assess = 2, Plan = 3, Specify = 4, Build = 5, Verify = 6, Close = 7;
+
+    /// <summary>The Specify gate's deciding check (the guard quotes it in its refusals).</summary>
+    public const string SignedCheckLabel = "Every spec signed or deferred";
 
     public static ProjectWorkflow Derive(WorkflowSnapshot s)
     {
@@ -271,7 +336,8 @@ public static class ProjectWorkflowDeriver
 
         return new ProjectWorkflow(
             s.CorpusId, s.CorpusName, current, cur.Key, cur.Title, cur.State, cur.Gate.Text, scope,
-            reasons.Count > 0, reasons, threshold, s.Enforce, result, waveStatuses, next, summary);
+            reasons.Count > 0, reasons, threshold, s.Enforce, result, waveStatuses, next, summary,
+            s.Decision, s.OverrideCount, s.Deferred.Count, s.EnforceGlobal, s.EnforceProject);
     }
 
     // ── phases ──────────────────────────────────────────────────────────
@@ -327,21 +393,31 @@ public static class ProjectWorkflowDeriver
     private static (WorkflowGate, bool, WorkflowNextAction?) AssessPhase(WorkflowSnapshot s)
     {
         var assessed = s.Docs("assessment") > 0;
-        var decided = !string.IsNullOrWhiteSpace(s.TargetStack);
+        var decision = s.Decision;
+        var decided = decision is not null;
+        var suggested = !string.IsNullOrWhiteSpace(s.TargetStack) ? s.TargetStack : s.DefaultTarget;
         var checks = new List<GateCheck>
         {
             new("Assessment run", assessed, assessed ? "an assessment exists" : "no assessment yet"),
-            new("Target stack recorded", decided,
-                decided ? s.TargetStack! : s.DefaultTarget is { } d ? $"not recorded — each code unit falls back to its language's default ({d})" : "not recorded"),
+            new("Decision recorded by an Admin", decided,
+                decided
+                    ? $"{decision!.Label} — {decision.DecidedBy}, {decision.DecidedAt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}{(decision.Version > 1 ? $" (decision {decision.Version}; earlier ones are kept)" : "")}"
+                    : !string.IsNullOrWhiteSpace(s.TargetStack)
+                        ? $"not recorded — the project's target is set to {s.TargetStack}, but no Admin has recorded the decision (mode, scope, templates)"
+                        : s.DefaultTarget is { } d ? $"not recorded — each code unit falls back to its language's default ({d})" : "not recorded"),
         };
         var met = assessed && decided;
         WorkflowNextAction? action = met ? null
             : !assessed
                 ? new(Assess, "Run the assessment", "run_assessment", new { }, null, "There is no assessment yet.")
-                : new(Assess, $"Migrate this project to {StackPhrase(s.DefaultTarget)}", "set_target_stack",
-                    new { targetStack = s.DefaultTarget ?? "default" }, null, "The target stack has not been recorded as a decision.");
-        return (new WorkflowGate("An assessment exists and the target stack is recorded as the project's decision.", met, checks), assessed || decided, action);
+                : new(Assess, DecisionSentence(suggested), "record_project_decision",
+                    new { targetStack = suggested ?? "default" }, null,
+                    "No Admin has recorded the decision: target stack, mode, scope and whether pattern templates are used.");
+        return (new WorkflowGate("An assessment exists and an Admin has recorded the decision (target stack, mode, scope, pattern templates).", met, checks), assessed || decided, action);
     }
+
+    /// <summary>The decision as a sentence the mock router and a person would type: "Decide: migrate this project to Java Spring".</summary>
+    public static string DecisionSentence(string? stack) => $"Decide: migrate this project to {StackPhrase(stack)}";
 
     private static (WorkflowGate, bool, WorkflowNextAction?) PlanPhase(WorkflowSnapshot s)
     {
@@ -353,48 +429,88 @@ public static class ProjectWorkflowDeriver
                 plan is null ? "no plan yet" : $"{Count(plan.Waves.Count, "wave")}, {Count(units, "code unit")}"),
             new("Plan approved", plan is { Approved: true }, plan is null ? "no plan yet" : plan.Approved ? "approved" : "still a draft"),
         };
-        var met = plan is { Approved: true };
+        var templates = TemplatesCheck(s);
+        checks.Add(templates);
+        var approved = plan is { Approved: true };
+        var templatesOk = templates.Met || !templates.Required;
+        var met = approved && templatesOk;
         WorkflowNextAction? action = met ? null
             : plan is null
                 ? new(Plan, "Draft a migration plan", "generate_migration_plan", new { }, null, "There is no migration plan yet.")
-                : new(Plan, "Approve the migration plan", null, null, $"POST /api/v1/migration-plans/{plan.Id}/approve",
-                    "The plan is drafted but not approved; waves run only from an approved plan.");
-        return (new WorkflowGate("A migration plan (waves, leaves first) is approved.", met, checks), plan is not null, action);
+            : !approved
+                ? new(Plan, "Approve the migration plan", "approve_migration_plan", new { planId = plan.Id },
+                    $"POST /api/v1/migration-plans/{plan.Id}/approve",
+                    "The plan is drafted but not approved; waves run only from an approved plan.")
+                : new(Plan, "Show the pattern clusters", "get_pattern_clusters", new { }, null,
+                    $"The decision uses pattern templates: {templates.Detail}.");
+        var text = s.Decision is { UseTemplates: true }
+            ? "A migration plan (waves, leaves first) is approved, and each pattern with more than one member has an approved template."
+            : "A migration plan (waves, leaves first) is approved.";
+        return (new WorkflowGate(text, met, checks), plan is not null, action);
+    }
+
+    /// <summary>
+    /// The template part of the Plan gate. Only gating when the decision uses templates AND template authoring has
+    /// started (a proposal exists for some multi-member pattern): templates are authored from the members' specs
+    /// (<c>ArchetypeAuthoringService</c>), which Specify drafts after this gate, so before any proposal exists the
+    /// check is shown as "not measured" rather than blocking.
+    /// </summary>
+    private static GateCheck TemplatesCheck(WorkflowSnapshot s)
+    {
+        const string label = "Pattern templates approved";
+        if (s.Decision is not { UseTemplates: true })
+            return new(label, true, s.Decision is null ? "decided with the decision" : "not used — the decision says no pattern templates", Required: false);
+        var t = s.Templates;
+        if (t is null) return new(label, false, "not measured — pattern templates were not read", Required: false);
+        if (t.MultiMemberPatterns == 0) return new(label, true, "no pattern has more than one member");
+        if (t.Proposed == 0)
+            return new(label, false,
+                $"not measured — none of the {Count(t.MultiMemberPatterns, "pattern")} with more than one member has a template proposed yet (templates are authored from the members' specs)",
+                Required: false);
+        return new(label, t.Approved >= t.MultiMemberPatterns,
+            $"{t.Approved} of {Count(t.MultiMemberPatterns, "multi-member pattern")} have an approved template · {t.Proposed - t.Approved} proposed, not approved · {t.MultiMemberPatterns - t.Proposed} without a proposal");
     }
 
     private static (WorkflowGate, bool, WorkflowNextAction?) SpecifyPhase(
         WorkflowSnapshot s, WorkflowScope scope, IReadOnlyList<Guid> units, IReadOnlyDictionary<Guid, WorkflowUnit> byId)
     {
+        // A deferred unit (with a reason) counts as resolved: it needs neither a spec nor a signature in this wave.
         var total = units.Count;
+        bool Deferred(Guid id) => s.IsDeferred(id) && !(byId.TryGetValue(id, out var u) && u.SpecState == "SIGNED");
+        var deferred = units.Count(Deferred);
         var withSpec = units.Count(id => byId.TryGetValue(id, out var u) && u.SpecState is not null);
         var signed = units.Count(id => byId.TryGetValue(id, out var u) && u.SpecState == "SIGNED");
-        var inReview = units.Count(id => byId.TryGetValue(id, out var u) && u.SpecState == "IN_REVIEW");
-        var draft = units.Count(id => byId.TryGetValue(id, out var u) && u.SpecState == "DRAFT");
-        var met = total > 0 && signed == total;
+        var inReview = units.Count(id => !Deferred(id) && byId.TryGetValue(id, out var u) && u.SpecState == "IN_REVIEW");
+        var draft = units.Count(id => !Deferred(id) && byId.TryGetValue(id, out var u) && u.SpecState == "DRAFT");
+        var noSpec = units.Count(id => !Deferred(id) && !(byId.TryGetValue(id, out var u) && u.SpecState is not null));
+        var met = total > 0 && signed + deferred == total;
         var checks = new List<GateCheck>
         {
-            new($"Every code unit in {scope.Label} has a spec", total > 0 && withSpec == total,
-                total == 0 ? "no code units in scope yet" : $"{withSpec} of {total}"),
-            new("Every spec signed", met,
-                total == 0 ? "no code units in scope yet" : $"{signed} of {total} signed · {inReview} in review · {draft} draft · {total - withSpec} without a spec"),
+            new($"Every code unit in {scope.Label} has a spec", total > 0 && noSpec == 0,
+                total == 0 ? "no code units in scope yet" : $"{withSpec} of {total}" + (deferred > 0 ? $" · {deferred} deferred" : "")),
+            new(SignedCheckLabel, met,
+                total == 0 ? "no code units in scope yet"
+                : $"{signed} of {total} signed · {deferred} deferred · {inReview} in review · {draft} draft · {noSpec} without a spec"),
         };
         WorkflowNextAction? action = met ? null
-            : scope.Kind == "wave" && withSpec < total
+            : scope.Kind == "wave" && noSpec > 0
                 ? new(Specify, $"Run wave {scope.WaveNumber}", "run_wave", new { wave = scope.WaveNumber }, null,
-                    $"{total - withSpec} of {total} code units in wave {scope.WaveNumber} have no spec yet.")
-            : withSpec > signed
+                    $"{noSpec} of {total} code units in wave {scope.WaveNumber} have no spec yet.")
+            : inReview + draft > 0
                 ? new(Specify, "What's waiting for sign-off?", "get_review_queue", new { }, null,
-                    $"{withSpec - signed} spec{(withSpec - signed == 1 ? "" : "s")} in {scope.Label} {(withSpec - signed == 1 ? "is" : "are")} not signed yet.")
+                    $"{inReview + draft} spec{(inReview + draft == 1 ? "" : "s")} in {scope.Label} {(inReview + draft == 1 ? "is" : "are")} not signed yet.")
             : scope.Kind == "wave"
                 ? new(Specify, $"Run wave {scope.WaveNumber}", "run_wave", new { wave = scope.WaveNumber }, null, "Wave specs are not drafted yet.")
                 : null;
         var hasData = units.Any(id => byId.TryGetValue(id, out var u) && u.SpecState is not null);
-        return (new WorkflowGate($"Every code unit in {scope.Label} is signed.", met, checks), hasData, action);
+        return (new WorkflowGate($"Every code unit in {scope.Label} is signed, or deferred with a reason.", met, checks), hasData, action);
     }
 
     private static (WorkflowGate, bool, WorkflowNextAction?) BuildPhase(
-        WorkflowSnapshot s, WorkflowScope scope, IReadOnlyList<Guid> units, IReadOnlyDictionary<Guid, WorkflowUnit> byId, int threshold)
+        WorkflowSnapshot s, WorkflowScope scope, IReadOnlyList<Guid> allUnits, IReadOnlyDictionary<Guid, WorkflowUnit> byId, int threshold)
     {
+        // Units deferred out of Specify (and not built since) are not part of the wave's build.
+        var units = allUnits.Where(id => !(s.IsDeferred(id) && !(byId.TryGetValue(id, out var d) && d.HasCode))).ToList();
         var total = units.Count;
         var built = units.Count(id => byId.TryGetValue(id, out var u) && u.HasCode);
         var passing = units.Count(id => byId.TryGetValue(id, out var u) && Passing(u));
@@ -488,9 +604,10 @@ public static class ProjectWorkflowDeriver
     private static bool WaveVerified(WorkflowSnapshot s, WorkflowWave w, IReadOnlyDictionary<Guid, WorkflowUnit> byId, int threshold)
     {
         if (w.UnitIds.Count == 0) return true;
-        var signed = w.UnitIds.All(id => byId.TryGetValue(id, out var u) && u.SpecState == "SIGNED");
-        var passing = w.UnitIds.Count(id => byId.TryGetValue(id, out var u) && Passing(u));
-        if (!signed || Percent(passing, w.UnitIds.Count) < threshold) return false;
+        var signed = w.UnitIds.All(id => s.IsDeferred(id) || byId.TryGetValue(id, out var u) && u.SpecState == "SIGNED");
+        var building = w.UnitIds.Where(id => !(s.IsDeferred(id) && !(byId.TryGetValue(id, out var d) && d.HasCode))).ToList();
+        var passing = building.Count(id => byId.TryGetValue(id, out var u) && Passing(u));
+        if (!signed || (building.Count > 0 && Percent(passing, building.Count) < threshold)) return false;
         var a = s.Assemblies.Where(x => x.WaveId == w.Id).OrderByDescending(x => x.CreatedAt).FirstOrDefault();
         if (a is null || a.Compile != "PASSED" || a.TestsTotal == 0 || Percent(a.TestsTotal - a.TestsFailed, a.TestsTotal) < threshold) return false;
         return w.UnitIds.All(id => !byId.TryGetValue(id, out var u) || u.Equivalence != "FAILED");

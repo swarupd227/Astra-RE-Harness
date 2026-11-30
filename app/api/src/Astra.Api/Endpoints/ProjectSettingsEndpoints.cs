@@ -47,6 +47,17 @@ public static class ProjectSettingsEndpoints
                     error = new { code = "settings.invalid", message = string.Join("; ", errors), details = errors },
                 });
 
+            // workflow.enforce: a document that leaves it out keeps the stored value (pages that edit other fields never
+            // switch the guard off by omission), and only an Admin changes it — it decides whether the workflow blocks.
+            var stored = ProjectSettings.Parse(corpus.SettingsJson);
+            var storedEnforce = stored.Workflow?.Enforce ?? false;
+            if (!ProjectSettings.NamesWorkflowEnforce(body))
+                settings = settings with { Workflow = (settings.Workflow ?? new()) with { Enforce = storedEnforce } };
+            else if ((settings.Workflow?.Enforce ?? false) != storedEnforce && actor.Persona != Persona.Admin)
+                return Results.Json(
+                    new { error = new { code = "auth.admin_required", message = "Whether the guided workflow is enforced on a project is changed by an Admin." } },
+                    statusCode: StatusCodes.Status403Forbidden);
+
             corpus.SettingsJson = settings.ToJson();
             // UpdatedAt is deliberately untouched: it orders the project list by data
             // activity, and a settings edit should not move a project to the top.
@@ -54,7 +65,7 @@ public static class ProjectSettingsEndpoints
 
             await audit.LogAsync(
                 "corpus.settings.updated", "corpus", corpus.Id, actor,
-                new { artefactKinds = settings.ArtefactKinds, pack = settings.Pack, bannerSet = settings.Banner is not null },
+                new { artefactKinds = settings.ArtefactKinds, pack = settings.Pack, bannerSet = settings.Banner is not null, workflowEnforce = settings.Workflow?.Enforce ?? false, previousWorkflowEnforce = storedEnforce },
                 http, ct);
 
             return Results.Ok(settings);

@@ -38,7 +38,11 @@ public class ProjectWorkflowTests
     {
         DocCounts = new Dictionary<string, int> { ["module"] = 4, ["glossary"] = 2, ["assessment"] = 1 },
         TargetStack = "java-spring",
+        Decision = Decision(),
     };
+
+    private static WorkflowDecision Decision(bool templates = false) =>
+        new(Guid.NewGuid(), 1, "java-spring", "canonical", "all", Array.Empty<string>(), templates, "", "Admin A", DateTimeOffset.UnixEpoch);
 
     private static readonly Guid Wave1 = Guid.Parse("11111111-1111-1111-1111-111111111111");
     private static readonly Guid Wave2 = Guid.Parse("22222222-2222-2222-2222-222222222222");
@@ -106,7 +110,7 @@ public class ProjectWorkflowTests
     }
 
     [Fact]
-    public void Assess_needs_an_assessment_then_a_recorded_target_phrased_as_a_sentence_the_mock_routes()
+    public void Assess_needs_an_assessment_then_an_Admin_decision_phrased_as_a_sentence_the_mock_routes()
     {
         var noAssessment = Derive(Understood(Empty()));
         Assert.Equal(ProjectWorkflowDeriver.Assess, noAssessment.CurrentPhase);
@@ -114,9 +118,14 @@ public class ProjectWorkflowTests
 
         var assessed = Understood(Empty()) with { DocCounts = new Dictionary<string, int> { ["module"] = 1, ["glossary"] = 1, ["assessment"] = 1 } };
         var wf = Derive(assessed);
-        Assert.Equal("set_target_stack", wf.NextAction.Tool);
-        Assert.Equal("Migrate this project to Java Spring", wf.NextAction.Sentence);
-        Assert.Contains("java-spring", wf.Phases[2].Gate.Checks.Single(c => c.Label == "Target stack recorded").Detail);
+        Assert.Equal("record_project_decision", wf.NextAction.Tool);
+        Assert.Equal("Decide: migrate this project to Java Spring", wf.NextAction.Sentence);
+        Assert.Contains("java-spring", wf.Phases[2].Gate.Checks.Single(c => c.Label == "Decision recorded by an Admin").Detail);
+
+        // W1's stand-in no longer passes the gate: a target set in the settings is not a recorded decision.
+        var targetOnly = Derive(assessed with { TargetStack = "java-spring" });
+        Assert.False(targetOnly.Phases[2].Gate.Met);
+        Assert.Contains("no Admin has recorded", targetOnly.Phases[2].Gate.Checks.Single(c => c.Label == "Decision recorded by an Admin").Detail);
     }
 
     [Fact]
@@ -128,7 +137,7 @@ public class ProjectWorkflowTests
 
         var draft = Derive(Planned("draft"));
         Assert.Equal(ProjectWorkflowDeriver.Plan, draft.CurrentPhase);
-        Assert.Null(draft.NextAction.Tool);
+        Assert.Equal("approve_migration_plan", draft.NextAction.Tool);
         Assert.StartsWith("POST /api/v1/migration-plans/", draft.NextAction.Route);
         Assert.Equal("Approve the migration plan", draft.NextAction.Sentence);
         Assert.False(draft.RunOutsideWorkflow);
@@ -142,7 +151,7 @@ public class ProjectWorkflowTests
         Assert.Equal(ProjectWorkflowDeriver.Specify, wf.CurrentPhase);
         Assert.Equal("wave", wf.Scope.Kind);
         Assert.Equal(1, wf.Scope.WaveNumber);
-        var signed = wf.Phases[4].Gate.Checks.Single(c => c.Label == "Every spec signed");
+        var signed = wf.Phases[4].Gate.Checks.Single(c => c.Label == ProjectWorkflowDeriver.SignedCheckLabel);
         Assert.False(signed.Met);
         Assert.Contains("2 of 4 signed", signed.Detail);
         Assert.Contains("1 without a spec", signed.Detail);
@@ -290,9 +299,9 @@ public class ProjectWorkflowTests
 
         Assert.Equal("done", wf.Phases[0].State);
         Assert.Equal("done", wf.Phases[1].State);
-        Assert.Equal("in_progress", wf.Phases[2].State); // assessed, target not recorded
+        Assert.Equal("in_progress", wf.Phases[2].State); // assessed, no decision recorded
         Assert.Equal("in_progress", wf.Phases[3].State); // drafted, not approved
-        Assert.Contains("157 of 159 signed", wf.Phases[4].Gate.Checks.Single(c => c.Label == "Every spec signed").Detail);
+        Assert.Contains("157 of 159 signed", wf.Phases[4].Gate.Checks.Single(c => c.Label == ProjectWorkflowDeriver.SignedCheckLabel).Detail);
         Assert.Contains("119 of 159", wf.Phases[5].Gate.Checks.Single(c => c.Label.StartsWith("Pass rate")).Detail);
         var tests = wf.Phases[6].Gate.Checks.Single(c => c.Label.StartsWith("Tests pass together"));
         Assert.True(tests.Met);
@@ -302,7 +311,7 @@ public class ProjectWorkflowTests
 
         // pointed back at the first gate it skipped
         Assert.Equal(ProjectWorkflowDeriver.Assess, wf.NextAction.Phase);
-        Assert.Equal("set_target_stack", wf.NextAction.Tool);
+        Assert.Equal("record_project_decision", wf.NextAction.Tool);
         Assert.Contains("run outside the workflow", wf.Summary);
     }
 
@@ -464,7 +473,7 @@ public class ProjectWorkflowTests
             var d = Decide(huge, new GuardRequest(action, new[] { U(1) }));
             Assert.False(d.Allowed, action.ToString());
             Assert.Equal("workflow.assess_gate_unmet", d.Code);
-            Assert.Equal("Migrate this project to Java Spring", d.NextStep?.Sentence);
+            Assert.Equal("Decide: migrate this project to Java Spring", d.NextStep?.Sentence);
         }
     }
 
@@ -522,7 +531,8 @@ public class ProjectWorkflowTests
         var snapshots = new[]
         {
             Empty(), Understood(Empty()) with { PatternRunState = "SUCCEEDED", DocCounts = new Dictionary<string, int>() },
-            Understood(Empty()), Decided(Empty()) with { TargetStack = null }, Decided(Empty()), Planned(),
+            Understood(Empty()), Decided(Empty()) with { Decision = null }, Decided(Empty()), Planned("draft"), Planned(),
+            Planned() with { Decision = Decision(templates: true), Templates = new WorkflowTemplates(3, 2, 1) },
             Planned() with { Units = new[] { Signed(1), Signed(2), Signed(3), new WorkflowUnit(U(4), "u4", "IN_REVIEW", false) } },
             Planned() with { Units = new[] { Green(1), Green(2), Green(3), Green(4) } },
             Planned() with { Units = new[] { Green(1), Green(2), Green(3), Green(4) }, Assemblies = new[] { Assembly(Wave1, 10, 5) } },
@@ -531,7 +541,7 @@ public class ProjectWorkflowTests
         foreach (var s in snapshots)
         {
             var next = ProjectWorkflowDeriver.Derive(s).NextAction;
-            if (next.Tool is null) continue; // a route (plan approval) — the page's button
+            if (next.Tool is null) continue; // a route only — the page's button
             var routed = MockCopilotBrain.RouteOrNull(next.Sentence);
             Assert.True(routed is not null, next.Sentence);
             Assert.Equal(next.Tool, routed!.Value.Tool);

@@ -30,6 +30,7 @@ public static class MigrationPlanEndpoints
             MigrationPlanRequest? body,
             MigrationPlanner planner,
             DevPersonaContext actor,
+            HttpContext http,
             CancellationToken ct) =>
         {
             if (actor.Persona != Persona.Admin) return Forbid();
@@ -39,8 +40,13 @@ public static class MigrationPlanEndpoints
                 : JsonSerializer.Serialize(body.Options);
             try
             {
-                var plan = await planner.GenerateDraftAsync(id, strategy, actor, ct, optionsJson);
+                var plan = await planner.GenerateDraftAsync(id, strategy, actor, ct, optionsJson,
+                    Astra.Api.Workflow.WorkflowOverrides.Reason(http, body?.Override));
                 return Results.Ok(RenderPlanSummary(plan));
+            }
+            catch (Astra.Api.Workflow.WorkflowRefusedException refused)
+            {
+                return refused.Decision.ToHttpResult();
             }
             catch (ArgumentException ex)
             {
@@ -75,15 +81,21 @@ public static class MigrationPlanEndpoints
 
         app.MapPost("/api/v1/migration-plans/{id:guid}/approve", async (
             Guid id,
+            ApprovePlanBody? body,
             MigrationPlanner planner,
             DevPersonaContext actor,
+            HttpContext http,
             CancellationToken ct) =>
         {
             if (actor.Persona != Persona.Admin) return Forbid();
             try
             {
-                var plan = await planner.ApproveAsync(id, actor, ct);
+                var plan = await planner.ApproveAsync(id, actor, ct, Astra.Api.Workflow.WorkflowOverrides.Reason(http, body?.Override));
                 return Results.Ok(RenderPlanSummary(plan));
+            }
+            catch (Astra.Api.Workflow.WorkflowRefusedException refused)
+            {
+                return refused.Decision.ToHttpResult();
             }
             catch (InvalidOperationException ex)
             {
@@ -281,4 +293,7 @@ public static class MigrationPlanEndpoints
         Results.Json(new { error = new { code = "auth.admin_required" } }, statusCode: 403);
 }
 
-public sealed record MigrationPlanRequest(string? Strategy, object? Options);
+public sealed record MigrationPlanRequest(string? Strategy, object? Options, Astra.Api.Workflow.WorkflowOverride? Override = null);
+
+/// <summary>Optional body of a plan approval: an Admin's workflow override (<c>{"override": {"reason": "…"}}</c>).</summary>
+public sealed record ApprovePlanBody(Astra.Api.Workflow.WorkflowOverride? Override);

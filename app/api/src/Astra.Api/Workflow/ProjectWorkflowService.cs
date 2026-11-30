@@ -19,7 +19,10 @@ public sealed class ProjectWorkflowService
 
     public ProjectWorkflowService(IConfiguration config) => _config = config;
 
-    /// <summary><c>Workflow:Enforce</c> (default false). W1 only reports it; refusals are logged, never enforced.</summary>
+    /// <summary>
+    /// <c>Workflow:Enforce</c>, the global kill switch (W2 default true in appsettings.json; absent = false). When false
+    /// nothing is enforced anywhere; when true a project is enforced if its own <c>workflow.enforce</c> setting is.
+    /// </summary>
     public bool Enforce => _config.GetValue("Workflow:Enforce", false);
 
     public async Task<ProjectWorkflow?> GetAsync(AppDbContext db, Guid corpusId, CancellationToken ct)
@@ -98,6 +101,39 @@ public sealed class ProjectWorkflowService
                 waves.Select(w => new WorkflowWave(w.Id, w.WaveNumber, w.Name, ParseIds(w.PlannedRoutineIdsJson))).ToList());
         }
 
+        var decisionRow = await db.ProjectDecisions.AsNoTracking()
+            .Where(d => d.CorpusId == corpusId && d.SupersededAt == null)
+            .OrderByDescending(d => d.DecidedAt).FirstOrDefaultAsync(ct);
+
+        var subIdSet = subIds.ToHashSet();
+        var deferred = (await db.WorkflowDeferrals.AsNoTracking()
+                .Where(d => d.CorpusId == corpusId && d.LiftedAt == null)
+                .OrderBy(d => d.DeferredAt)
+                .Select(d => new { d.SubroutineId, d.Reason }).ToListAsync(ct))
+            .Where(d => subIdSet.Contains(d.SubroutineId))
+            .GroupBy(d => d.SubroutineId).ToDictionary(g => g.Key, g => g.Last().Reason);
+
+        var overrides = await db.AuditEvents.AsNoTracking()
+            .CountAsync(e => e.TargetType == "corpus" && e.TargetId == corpusId && e.EventType == WorkflowGuard.OverrideEvent, ct);
+
+        WorkflowTemplates? templates = null;
+        if (lastGoodRun is { } goodRun)
+        {
+            var multi = await db.PatternClusters.AsNoTracking()
+                .Where(c => c.PatternAnalysisRunId == goodRun && c.MemberCount > 1)
+                .Select(c => new { c.Id, c.SuggestedArchetypeName }).ToListAsync(ct);
+            var proposals = await db.ArchetypeProposals.AsNoTracking()
+                .Where(p => p.CorpusId == corpusId)
+                .Select(p => new { p.PatternClusterId, p.ProposedArchetypeId, p.State }).ToListAsync(ct);
+            // A proposal counts for a cluster by id, or by the archetype id the cluster suggested (a re-run of the
+            // pattern analysis gives the same pattern a new cluster id).
+            bool For(Guid id, string suggested, string? p, Guid pc) => pc == id || (suggested.Length > 0 && p == suggested);
+            templates = new WorkflowTemplates(
+                multi.Count,
+                multi.Count(c => proposals.Any(p => For(c.Id, c.SuggestedArchetypeName, p.ProposedArchetypeId, p.PatternClusterId))),
+                multi.Count(c => proposals.Any(p => p.State == "PRODUCTION" && For(c.Id, c.SuggestedArchetypeName, p.ProposedArchetypeId, p.PatternClusterId))));
+        }
+
         var assemblies = (await db.ModuleAssemblies.AsNoTracking().Where(a => a.CorpusId == corpusId)
                 .Select(a => new { a.Id, a.SelectionJson, a.State, a.CompileStatus, a.TestStatus, a.TestsTotal, a.TestsFailed, a.UnitCount, a.CreatedAt })
                 .ToListAsync(ct))
@@ -123,8 +159,29 @@ public sealed class ProjectWorkflowService
             Units = units,
             Assemblies = assemblies,
             ThresholdPercent = settings.Workflow?.PassThresholdPercent ?? WorkflowSettings.DefaultPassThresholdPercent,
-            Enforce = Enforce,
+            EnforceGlobal = Enforce,
+            EnforceProject = settings.Workflow?.Enforce ?? false,
+            Decision = decisionRow is null ? null : ToDecision(decisionRow),
+            Deferred = deferred,
+            OverrideCount = overrides,
+            Templates = templates,
         };
+    }
+
+    public static WorkflowDecision ToDecision(Persistence.Entities.ProjectDecision d) =>
+        new(d.Id, d.Version, d.TargetStack, d.Mode, d.ScopeKind, ParseStrings(d.ScopeJson), d.UseTemplates, d.Rationale,
+            d.DecidedBy, d.DecidedAt);
+
+    private static IReadOnlyList<string> ParseStrings(string json)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<string[]>(json) ?? Array.Empty<string>();
+        }
+        catch (JsonException)
+        {
+            return Array.Empty<string>();
+        }
     }
 
     private static IReadOnlyList<Guid> ParseIds(string json)

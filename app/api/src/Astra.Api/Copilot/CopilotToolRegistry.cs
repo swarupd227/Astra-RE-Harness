@@ -421,6 +421,7 @@ public sealed partial class CopilotToolRegistry
         RegisterAssemblyTools();
         RegisterTargetTools();
         RegisterWorkflowTools();
+        ApplyWorkflowOverrideArguments();
     }
 
     // ═══ Read tools ══════════════════════════════════════════════════════
@@ -1022,9 +1023,11 @@ public sealed partial class CopilotToolRegistry
             return ToolResult.Failure("extract.invalid_state",
                 $"`{sub.Name}` is {sub.State}; extraction is only allowed from PARSED or DRAFT (a spec in review or signed must be superseded instead).");
 
-        // The guided workflow (W1: a refusal is logged with the right next step, never enforced).
-        await ctx.Services.GetRequiredService<Astra.Api.Workflow.WorkflowGuard>().CheckAsync(null,
-            new Astra.Api.Workflow.GuardRequest(Astra.Api.Workflow.WorkflowAction.ExtractSpec, new[] { sub.Id }), ctx.Actor, ctx.Ct);
+        // The guided workflow: refused (with the reason and the next step) when out of order on an enforced project.
+        var verdict = await ctx.Services.GetRequiredService<Astra.Api.Workflow.WorkflowGuard>().CheckAsync(null,
+            new Astra.Api.Workflow.GuardRequest(Astra.Api.Workflow.WorkflowAction.ExtractSpec, new[] { sub.Id },
+                OverrideReason: OverrideReasonOf(input)), ctx.Actor, ctx.Ct);
+        if (verdict.Blocks) return WorkflowRefusal(verdict);
 
         var runs = ctx.Services.GetRequiredService<BackgroundRunService>();
         var narrator = ctx.Services.GetRequiredService<Narrator>();
@@ -1170,9 +1173,15 @@ public sealed partial class CopilotToolRegistry
         if (!target.Ok) return ToolResult.Failure(target.ErrorCode!, target.Error!);
         var chosen = target.TargetStack;
 
-        // The guided workflow (W1: a refusal is logged with the right next step, never enforced).
-        await ctx.Services.GetRequiredService<Astra.Api.Workflow.WorkflowGuard>().CheckAsync(null,
-            new Astra.Api.Workflow.GuardRequest(Astra.Api.Workflow.WorkflowAction.GenerateScaffold, new[] { spec.SubroutineId }), ctx.Actor, ctx.Ct);
+        // The guided workflow: refused (with the reason and the next step) when out of order on an enforced project.
+        // Regenerating with the last gate's errors fixed is a repair of existing code, which the workflow does not order.
+        if (!ReadBool(input, "repairFromLatestFailure"))
+        {
+            var verdict = await ctx.Services.GetRequiredService<Astra.Api.Workflow.WorkflowGuard>().CheckAsync(null,
+                new Astra.Api.Workflow.GuardRequest(Astra.Api.Workflow.WorkflowAction.GenerateScaffold, new[] { spec.SubroutineId },
+                    OverrideReason: OverrideReasonOf(input)), ctx.Actor, ctx.Ct);
+            if (verdict.Blocks) return WorkflowRefusal(verdict);
+        }
 
         var runs = ctx.Services.GetRequiredService<BackgroundRunService>();
         var narrator = ctx.Services.GetRequiredService<Narrator>();
@@ -1337,9 +1346,13 @@ public sealed partial class CopilotToolRegistry
         var strategy = Read(input, "strategy") ?? MigrationPlanner.DefaultStrategy;
         try
         {
-            var plan = await planner.GenerateDraftAsync(corpus.Id, strategy, ctx.Actor, ctx.Ct);
+            var plan = await planner.GenerateDraftAsync(corpus.Id, strategy, ctx.Actor, ctx.Ct, overrideReason: OverrideReasonOf(input));
             var (artifact, payload) = await ArtifactBuilders.PlanWavesAsync(ctx.Db, plan, ctx.Ct);
             return ToolResult.Success(payload, $"drafted a {plan.TotalWaves}-wave plan", artifact);
+        }
+        catch (Astra.Api.Workflow.WorkflowRefusedException refused)
+        {
+            return WorkflowRefusal(refused.Decision);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {

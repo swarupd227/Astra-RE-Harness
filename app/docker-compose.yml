@@ -301,6 +301,10 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
       ASPNETCORE_URLS: http://+:8080
+      # Guided workflow guard (W2). appsettings.json turns it on (projects created from W2 on are enforced, older ones
+      # stay log-only); the local stack and the e2e suite, whose specs ingest a project and extract at once, keep it
+      # log-only unless WORKFLOW_ENFORCE=true.
+      Workflow__Enforce: "${WORKFLOW_ENFORCE:-false}"
       ConnectionStrings__Postgres: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-astra};Username=${POSTGRES_USER:-astra};Password=${POSTGRES_PASSWORD:-astra_dev_pw}"
       Storage__Endpoint: "http://minio:9000"
       Storage__AccessKey: ${MINIO_ROOT_USER:-astra}

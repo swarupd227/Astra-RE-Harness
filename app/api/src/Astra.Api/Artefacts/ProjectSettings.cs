@@ -231,6 +231,19 @@ public sealed record ProjectSettings
         return new ProjectMetadata { Tier = tier, KnowledgeHolder = holder, Wave = wave };
     }
 
+    /// <summary>
+    /// The settings a project is created with: the same defaults, plus the guided workflow enforced (W2). Projects that
+    /// existed before have no <c>workflow.enforce</c> and read as false, so they stay log-only.
+    /// </summary>
+    public static ProjectSettings ForNewProject() =>
+        new() { Workflow = new global::Astra.Api.Workflow.WorkflowSettings { Enforce = true } };
+
+    /// <summary>Whether a settings document names <c>workflow.enforce</c> at all (a PUT that leaves it out keeps the stored value).</summary>
+    public static bool NamesWorkflowEnforce(JsonElement root) =>
+        root.ValueKind == JsonValueKind.Object
+        && root.TryGetProperty("workflow", out var w) && w.ValueKind == JsonValueKind.Object
+        && w.TryGetProperty("enforce", out var e) && e.ValueKind is JsonValueKind.True or JsonValueKind.False;
+
     private static global::Astra.Api.Workflow.WorkflowSettings ReadWorkflow(JsonElement root, List<string> errors)
     {
         if (!root.TryGetProperty("workflow", out var w) || w.ValueKind == JsonValueKind.Null) return new();
@@ -240,14 +253,20 @@ public sealed record ProjectSettings
             return new();
         }
         foreach (var p in w.EnumerateObject())
-            if (p.Name != "passThresholdPercent") errors.Add($"unknown field 'workflow.{p.Name}'");
+            if (p.Name is not ("passThresholdPercent" or "enforce")) errors.Add($"unknown field 'workflow.{p.Name}'");
+        var threshold = global::Astra.Api.Workflow.WorkflowSettings.DefaultPassThresholdPercent;
         if (w.TryGetProperty("passThresholdPercent", out var t) && t.ValueKind != JsonValueKind.Null)
         {
-            if (t.ValueKind == JsonValueKind.Number && t.TryGetInt32(out var n) && n is >= 1 and <= 100)
-                return new global::Astra.Api.Workflow.WorkflowSettings { PassThresholdPercent = n };
-            errors.Add("workflow.passThresholdPercent must be a whole number from 1 to 100");
+            if (t.ValueKind == JsonValueKind.Number && t.TryGetInt32(out var n) && n is >= 1 and <= 100) threshold = n;
+            else errors.Add("workflow.passThresholdPercent must be a whole number from 1 to 100");
         }
-        return new();
+        var enforce = false;
+        if (w.TryGetProperty("enforce", out var e) && e.ValueKind != JsonValueKind.Null)
+        {
+            if (e.ValueKind is JsonValueKind.True or JsonValueKind.False) enforce = e.GetBoolean();
+            else errors.Add("workflow.enforce must be true or false");
+        }
+        return new global::Astra.Api.Workflow.WorkflowSettings { PassThresholdPercent = threshold, Enforce = enforce };
     }
 
     private static IReadOnlyDictionary<string, int> ReadCounts(JsonElement root, List<string> errors)

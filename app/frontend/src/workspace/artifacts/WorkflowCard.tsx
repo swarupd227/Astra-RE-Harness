@@ -82,6 +82,50 @@ function GateChecks({ checks }: { checks: Props[] }) {
 }
 
 /**
+ * The workflow's own records (W2): the Admin's decision, how many times the workflow was overridden, how many code
+ * units are deferred, and whether the guard blocks on this project or only logs.
+ */
+function WorkflowRecords({ workflow }: { workflow: Props }) {
+  const decision = workflow.decision ? obj(workflow.decision) : null;
+  const overrides = num(workflow.overrideCount);
+  const deferred = num(workflow.deferredCount);
+  const enforced = bool(workflow.enforce);
+  const decidedAt = str(decision?.decidedAt).slice(0, 10);
+  return (
+    <p className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-micro text-ink-secondary" data-testid="project-workflow-records">
+      <span data-testid="project-workflow-decision" data-decided={decision ? 'true' : 'false'}>
+        {decision ? (
+          <>
+            <span className="font-medium text-ink-primary">Decision {num(decision.version, 1)}:</span> {str(decision.label)}
+            <span className="text-ink-tertiary">
+              {' '}
+              — {str(decision.decidedBy)}
+              {decidedAt ? `, ${decidedAt}` : ''}
+            </span>
+          </>
+        ) : (
+          <span className="text-ink-tertiary">No decision recorded yet</span>
+        )}
+      </span>
+      <span data-testid="project-workflow-overrides" data-count={overrides}>
+        {overrides === 1 ? '1 override' : `${overrides} overrides`}
+      </span>
+      <span data-testid="project-workflow-deferred" data-count={deferred}>
+        {deferred === 1 ? '1 code unit deferred' : `${deferred} code units deferred`}
+      </span>
+      <span
+        data-testid="project-workflow-enforced"
+        data-enforced={enforced ? 'true' : 'false'}
+        className={enforced ? 'text-ink-primary' : 'text-ink-tertiary'}
+        title={enforced ? 'Out-of-order steps are refused; an Admin may override with a reason.' : 'Out-of-order steps are logged, not refused.'}
+      >
+        {enforced ? 'Order enforced' : 'Order logged only'}
+      </span>
+    </p>
+  );
+}
+
+/**
  * The workflow at card, pane or page size. `onIntent` sends the next action's sentence; without it the button is
  * hidden (a static host cannot send).
  */
@@ -129,6 +173,8 @@ export function WorkflowView({
         </p>
         {size !== 'page' && <GateChecks checks={arr(gate.checks).map(obj)} />}
       </div>
+
+      <WorkflowRecords workflow={workflow} />
 
       {outside && (
         <div className="rounded-md border border-status-warn/40 bg-status-warn/10 px-2.5 py-1.5 text-micro text-ink-secondary" data-testid="project-workflow-outside">

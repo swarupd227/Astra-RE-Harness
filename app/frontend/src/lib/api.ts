@@ -49,6 +49,11 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
   const body = isJson && text ? JSON.parse(text) : text;
 
   if (!res.ok) {
+    // The guided workflow refuses an out-of-order step with a flat body:
+    // { error: "workflow.out_of_order", message, nextStep: { sentence, tool } }.
+    if (isJson && typeof body?.error === 'string') {
+      throw new ApiError(res.status, body.error, body.message ?? `Request failed (${res.status})`, body.nextStep ?? body.details);
+    }
     const err = isJson ? body?.error : null;
     throw new ApiError(
       res.status,

@@ -249,7 +249,8 @@ public sealed partial class CopilotToolRegistry
         var (request, failure) = await build(input, ctx);
         if (request is null) return failure!;
         var work = ctx.Services.GetRequiredService<WorkRunService>();
-        var (run, preview, error) = await work.StartAsync(request, ctx.Actor, ctx.Ct);
+        var (run, preview, error) = await work.StartAsync(request with { OverrideReason = OverrideReasonOf(input) }, ctx.Actor, ctx.Ct);
+        if (error?.Workflow is { } refused) return WorkflowRefusal(refused);
         if (error is not null) return ToolResult.Failure(error.Code, error.Message, preview?.Plan.Skipped.Take(20));
 
         var snapshot = (await ctx.Services.GetRequiredService<WorkQueue>().SnapshotAsync(run!.Id, ctx.Ct))!;

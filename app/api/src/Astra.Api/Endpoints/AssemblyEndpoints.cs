@@ -9,7 +9,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Astra.Api.Endpoints;
 
-public sealed record StartAssemblyBody(string? PathPrefix, Guid? WaveId, List<Guid>? UnitIds, string? TargetStack, bool? RequireTests, string? Name);
+public sealed record StartAssemblyBody(string? PathPrefix, Guid? WaveId, List<Guid>? UnitIds, string? TargetStack, bool? RequireTests, string? Name,
+    Astra.Api.Workflow.WorkflowOverride? Override = null);
 
 /// <summary>
 /// One application from a module's code units. POST starts a background run (202 with the assembly id, which is also
@@ -27,11 +28,20 @@ public static class AssemblyEndpoints
                 return Results.Json(new { error = new { code = "auth.engineer_required", message = "Only engineers assemble applications." } }, statusCode: 403);
             var corpus = await db.Corpora.FirstOrDefaultAsync(c => c.Id == id, ct);
             if (corpus is null) return Results.NotFound(new { error = new { code = "corpus.not_found" } });
-            var request = new AssemblyRequest(body?.PathPrefix, body?.WaveId, body?.UnitIds, body?.TargetStack, body?.RequireTests ?? false, body?.Name);
+            var request = new AssemblyRequest(body?.PathPrefix, body?.WaveId, body?.UnitIds, body?.TargetStack, body?.RequireTests ?? false, body?.Name,
+                Astra.Api.Workflow.WorkflowOverrides.Reason(http, body?.Override));
             if (ModuleAssemblers.For(request.TargetStack ?? "java-spring") is null)
                 return Results.BadRequest(new { error = new { code = "assembly.stack_unsupported", message = $"Only {string.Join(", ", ModuleAssemblers.Supported)} code can be assembled so far." } });
 
-            var row = await assemblies.StartAsync(db, corpus, request, actor.Persona, actor.DisplayName, ct);
+            Persistence.Entities.ModuleAssembly row;
+            try
+            {
+                row = await assemblies.StartAsync(db, corpus, request, actor.Persona, actor.DisplayName, ct);
+            }
+            catch (Astra.Api.Workflow.WorkflowRefusedException refused)
+            {
+                return refused.Decision.ToHttpResult();
+            }
             try
             {
                 // Whichever way it starts (this button or the copilot), the Migration agent narrates it into the programme's thread.

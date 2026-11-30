@@ -264,14 +264,34 @@ public sealed class MockCopilotBrain : ICopilotBrain
         "get_review_queue" => "reading the review queue",
         "control_work_run" => "updating the run",
         "set_target_stack" => "setting the migration target",
+        "record_project_decision" => "preparing the project decision",
+        "approve_migration_plan" => "preparing the plan approval",
+        "defer_units" => "preparing the deferral",
         _ => "working on it",
     };
 
     private static (string Tool, object Input) Route(string text) =>
         RouteOrNull(text) ?? ("get_programme_status", new { });
 
-    /// <summary>The keyword rule that matches, or null when only the default would apply.</summary>
+    /// <summary>
+    /// The keyword rule that matches, or null when only the default would apply. A trailing "override: …" /
+    /// "overriding the workflow because …" clause becomes the tool's <c>overrideReason</c> (the guard decides whether
+    /// the person may override).
+    /// </summary>
     internal static (string Tool, object Input)? RouteOrNull(string text)
+    {
+        var m = Regex.Match(text, @"[\s,;.—-]*\b(?:override(?:\s+the\s+workflow)?|overriding\s+the\s+workflow)\b\s*(?:because|reason:?|:|,|—|-)?\s*(.+)$",
+            RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        if (!m.Success || m.Index == 0) return RouteCore(text);
+        var reason = m.Groups[1].Value.Trim().TrimEnd('.', ' ');
+        var routed = RouteCore(text[..m.Index]);
+        if (routed is null || reason.Length == 0) return routed;
+        var node = JsonSerializer.SerializeToNode(routed.Value.Input) as System.Text.Json.Nodes.JsonObject ?? new System.Text.Json.Nodes.JsonObject();
+        node["overrideReason"] = reason;
+        return (routed.Value.Tool, node);
+    }
+
+    private static (string Tool, object Input)? RouteCore(string text)
     {
         var t = text.ToLowerInvariant();
         var quotedMatch = Regex.Match(text, "[`\"']([^`\"']+)[`\"']").Groups[1].Value;
@@ -283,6 +303,15 @@ public sealed class MockCopilotBrain : ICopilotBrain
         if (Regex.IsMatch(t, @"\b(sign|accept and sign)\b.*\b(all|every|everything|them all)\b|\bbulk sign")
             && !Regex.IsMatch(t, @"\bclaims? in the spec for\b"))
             return ("sign_all_in_review", new { });
+        if (RouteDecision(t, text) is { } decision) return decision;
+        if (Regex.IsMatch(t, @"\bapprove (the |this )?(draft )?(migration )?plan\b"))
+            return ("approve_migration_plan", new { });
+        if (Regex.IsMatch(t, @"^\s*(please\s+)?defer\b"))
+            return ("defer_units", new
+            {
+                units = Regex.Matches(text, "`([^`]+)`").Select(x => x.Groups[1].Value).ToArray(),
+                reason = Regex.Match(text, @"\b(?:because|reason:?)\s+(.+)$", RegexOptions.IgnoreCase).Groups[1].Value.Trim().TrimEnd('.'),
+            });
         if (RouteWorkflow(t) is { } workflow) return workflow;
         if (RouteBatch(t, text) is { } batch) return batch;
         if (RouteTarget(t) is { } target) return target;
@@ -403,14 +432,57 @@ public sealed class MockCopilotBrain : ICopilotBrain
             || Regex.IsMatch(t, @"\b(target stack|migration target|default target)\b")
             || Regex.IsMatch(t, @"^\s*(please\s+)?target\s+(java|spring|\.net|dotnet|net\s*\d|react|python|angular|the default)\b");
         if (!aboutProject) return null;
-        string stack =
-            Regex.IsMatch(t, @"\bangular\b") ? (Regex.IsMatch(t, @"\.net|dotnet") ? "angular-dotnet8" : "angular-java")
-            : Regex.IsMatch(t, @"\breact\b|\bpython\b") ? "react-python"
-            : Regex.IsMatch(t, @"\bjava\b|\bspring\b") ? "java-spring"
-            : Regex.IsMatch(t, @"(\.net|dotnet|net)\s*8\b") ? "dotnet8"
-            : Regex.IsMatch(t, @"\.net|dotnet") ? "dotnet10"
-            : "default";
-        return ("set_target_stack", new { targetStack = stack });
+        return ("set_target_stack", new { targetStack = StackOf(t) });
+    }
+
+    private static string StackOf(string t) =>
+        Regex.IsMatch(t, @"\bangular\b") ? (Regex.IsMatch(t, @"\.net|dotnet") ? "angular-dotnet8" : "angular-java")
+        : Regex.IsMatch(t, @"\breact\b|\bpython\b") ? "react-python"
+        : Regex.IsMatch(t, @"\bjava\b|\bspring\b") ? "java-spring"
+        : Regex.IsMatch(t, @"(\.net|dotnet|net)\s*8\b") ? "dotnet8"
+        : Regex.IsMatch(t, @"\.net|dotnet") ? "dotnet10"
+        : "default";
+
+    /// <summary>
+    /// "Decide: migrate this project to Java Spring, modules application/model" — the Admin's phase-2 decision: the
+    /// stack, the mode (1:1 / faithful), the scope (modules or `units`), pattern templates and a "because …" rationale.
+    /// </summary>
+    internal static (string Tool, object Input)? RouteDecision(string t, string text)
+    {
+        if (!Regex.IsMatch(t, @"^\s*(please\s+)?(decide|decision|record (the |a |our )?decision)\b")) return null;
+        var rationale = Regex.Match(text, @"\b(?:because|rationale:?)\s+(.+)$", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        var body = rationale.Success ? text[..rationale.Index] : text;
+        var lower = body.ToLowerInvariant();
+        var scopeAt = Regex.Match(lower, @"\b(modules?|(?:code\s+)?units?|scope)\b");
+        var head = scopeAt.Success ? lower[..scopeAt.Index] : lower;
+        bool? templates = Regex.IsMatch(lower, @"\b(without|no)\s+(pattern\s+)?templates\b") ? false
+            : Regex.IsMatch(lower, @"\b(with|use|using)\s+(the\s+)?(pattern\s+)?templates\b") ? true
+            : null;
+        var faithful = Regex.IsMatch(lower, @"\b1:1\b|\bone[- ]to[- ]one\b|\bfaithful\b|\blike[- ]for[- ]like\b");
+
+        static string[] Items(string list) => Regex.Split(list, @",|\band\b|;")
+            .Select(x => x.Trim().Trim('`', '"', '\'', '.', ' '))
+            .Where(x => x.Length > 0 && !Regex.IsMatch(x, @"^(with|without|using|use|no)\b", RegexOptions.IgnoreCase))
+            .ToArray();
+        // The list runs to the end, or to "with/without/using … templates", "1:1", "faithful".
+        const string stop = @"(?=\b(?:with|without|using|use|no)\s+(?:the\s+)?(?:pattern\s+)?templates\b|\b1:1\b|\bfaithful\b|$)";
+        string[] modules = Array.Empty<string>(), units = Array.Empty<string>();
+        var mm = Regex.Match(body, @"\bmodules?\s*:?\s+(.+?)" + stop, RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        if (mm.Success) modules = Items(mm.Groups[1].Value);
+        else
+        {
+            var um = Regex.Match(body, @"\b(?:code\s+)?units?\s*:?\s+(.+?)" + stop, RegexOptions.IgnoreCase | RegexOptions.Singleline);
+            if (um.Success) units = Items(um.Groups[1].Value);
+        }
+        return ("record_project_decision", new
+        {
+            targetStack = faithful ? "dotnet10" : StackOf(head),
+            mode = faithful ? "faithful" : "canonical",
+            modules = modules.Length > 0 ? modules : null,
+            units = units.Length > 0 ? units : null,
+            useTemplates = templates,
+            rationale = rationale.Success ? rationale.Groups[1].Value.Trim().TrimEnd('.') : null,
+        });
     }
 
     /// <summary>Sentences about many routines at once: waves, batches, the review queue.</summary>

@@ -19,14 +19,17 @@ public enum WorkflowAction
 
 /// <param name="UnitIds">Code units (subroutine ids) the step works on; null or empty = not unit-scoped.</param>
 /// <param name="Stages">For <see cref="WorkflowAction.StartWorkRun"/>: the run's stages (extract, scaffold, compile …).</param>
+/// <param name="OverrideReason">An Admin's stated reason to run the step out of order (W2); null = no override.</param>
 public sealed record GuardRequest(
     WorkflowAction Action,
     IReadOnlyList<Guid>? UnitIds = null,
     Guid? WaveId = null,
     IReadOnlyList<string>? Stages = null,
-    string? PathPrefix = null);
+    string? PathPrefix = null,
+    string? OverrideReason = null);
 
-/// <param name="Enforced">Whether a refusal actually stopped the step. Always false in W1 (log-only).</param>
+/// <param name="Enforced">Whether enforcement applies to this project (the global switch and the project's setting are
+/// both on). A refusal that is not enforced is logged and the step goes ahead.</param>
 public sealed record GuardDecision(
     bool Allowed,
     string Action,
@@ -36,8 +39,70 @@ public sealed record GuardDecision(
     int Phase,
     bool Enforced = false)
 {
+    /// <summary>An Admin overrode a refusal: the step goes ahead and a <c>workflow.override</c> audit row is written.</summary>
+    public bool Overridden { get; init; }
+    public string? OverrideReason { get; init; }
+    /// <summary>The gate a refusal or an override is about (the refusal code before any override handling).</summary>
+    public string? GateCode { get; init; }
+    /// <summary>409 for an out-of-order step, 403 for an override by someone who is not an Admin.</summary>
+    public int StatusCode { get; init; } = StatusCodes.Status409Conflict;
+
+    /// <summary>The step must not run: refused and enforced.</summary>
+    public bool Blocks => !Allowed && Enforced;
+
     public static GuardDecision Allow(WorkflowAction action, int phase, string reason = "in order") =>
         new(true, action.ToString(), "workflow.allowed", reason, null, phase);
+
+    /// <summary>The refusal as one sentence with its next step, the way a tool failure or a 409 states it.</summary>
+    public string Message => NextStep is { } n ? $"{Reason} Next step: \"{n.Sentence}\"." : Reason;
+
+    /// <summary>
+    /// The HTTP body of a blocked step: <c>{error: "workflow.out_of_order", message, nextStep: {sentence, tool}}</c>
+    /// (403 overrides by a non-Admin: <c>error: "workflow.override_admin_only"</c>), plus the gate's code and phase.
+    /// </summary>
+    public object RefusalBody() => new
+    {
+        error = StatusCode == StatusCodes.Status403Forbidden ? WorkflowGuard.OverrideAdminOnly : WorkflowGuard.OutOfOrder,
+        message = Message,
+        nextStep = NextStep is { } n ? new { sentence = n.Sentence, tool = n.Tool, route = n.Route } : null,
+        code = GateCode ?? Code,
+        phase = Phase,
+        action = Action,
+    };
+
+    /// <summary>The 409 (or 403) result for a route.</summary>
+    public IResult ToHttpResult() => Results.Json(RefusalBody(), statusCode: StatusCode);
+}
+
+/// <summary>Thrown by a service whose step the workflow guard blocked; routes answer <see cref="GuardDecision.ToHttpResult"/>.</summary>
+public sealed class WorkflowRefusedException(GuardDecision decision) : Exception(decision.Message)
+{
+    public GuardDecision Decision { get; } = decision;
+}
+
+/// <summary>An override on a guarded request body: <c>{"override": {"reason": "…"}}</c>.</summary>
+public sealed record WorkflowOverride(string? Reason);
+
+/// <summary>Reading the override from a request: the body's <c>override.reason</c>, else the <c>X-Workflow-Override-Reason</c> header.</summary>
+public static class WorkflowOverrides
+{
+    public const string Header = "X-Workflow-Override-Reason";
+    public const int MaxReason = 500;
+
+    public static string? Reason(HttpContext? http, WorkflowOverride? body = null)
+    {
+        var raw = body?.Reason;
+        if (string.IsNullOrWhiteSpace(raw) && http is not null && http.Request.Headers.TryGetValue(Header, out var h))
+            raw = h.ToString();
+        return Normalise(raw);
+    }
+
+    public static string? Normalise(string? raw)
+    {
+        var r = raw?.Trim();
+        if (string.IsNullOrEmpty(r)) return null;
+        return r.Length > MaxReason ? r[..MaxReason] : r;
+    }
 }
 
 /// <summary>
@@ -46,7 +111,10 @@ public sealed record GuardDecision(
 /// <see cref="CheckAsync"/> loads the project's workflow in its own scope, decides, and records a refusal as a
 /// structured log line plus an audit event.
 ///
-/// W1 is log-only: callers never block on the answer, whatever <c>Workflow:Enforce</c> says. W2 switches it on.
+/// W2: a refusal blocks the step when <c>Workflow:Enforce</c> (the global kill switch) and the project's
+/// <c>workflow.enforce</c> setting are both on — callers answer 409 (<see cref="GuardDecision.ToHttpResult"/>) or a tool
+/// failure with the same reason. Otherwise it is logged and audited as in W1 and the step goes ahead. An Admin may
+/// override an enforced refusal with a stated reason; the override is audited.
 /// The guard itself never throws into its caller: a failure to decide is logged and answered as allowed.
 /// </summary>
 public sealed class WorkflowGuard
@@ -62,9 +130,15 @@ public sealed class WorkflowGuard
         _logger = logger;
     }
 
+    public const string OutOfOrder = "workflow.out_of_order";
+    public const string OverrideAdminOnly = "workflow.override_admin_only";
+    public const string RefusedEvent = "workflow.guard_refused";
+    public const string OverrideEvent = "workflow.override";
+
     /// <summary>
     /// Check one step. <paramref name="corpusId"/> may be null when the step names code units: the project is found
-    /// from the first unit. Never throws; never blocks in W1.
+    /// from the first unit. Never throws. The caller stops the step when the answer <see cref="GuardDecision.Blocks"/>;
+    /// a refusal on a project that is not enforced is logged and audited, and the step goes ahead (W1 behaviour).
     /// </summary>
     public async Task<GuardDecision> CheckAsync(Guid? corpusId, GuardRequest request, DevPersonaContext? actor, CancellationToken ct)
     {
@@ -76,46 +150,107 @@ public sealed class WorkflowGuard
             if (cid is not { } id) return GuardDecision.Allow(request.Action, -1, "no project to check against");
             var snapshot = await _workflows.LoadSnapshotAsync(db, id, ct);
             if (snapshot is null) return GuardDecision.Allow(request.Action, -1, "project not found");
-            var workflow = ProjectWorkflowDeriver.Derive(snapshot);
-            var decision = Decide(snapshot, workflow, request);
-
-            if (decision.Allowed)
-            {
-                _logger.LogDebug("Workflow guard allowed {Action} on corpus {CorpusId} (phase {Phase})", request.Action, id, workflow.CurrentPhaseKey);
-                return decision;
-            }
-
-            _logger.LogWarning(
-                "Workflow guard refused {Action} on corpus {CorpusId}: {Code} — {Reason} Next step: {NextStep} (phase {Phase}, enforce={Enforce}, logged only)",
-                request.Action, id, decision.Code, decision.Reason, decision.NextStep?.Sentence, workflow.CurrentPhaseKey, snapshot.Enforce);
-            try
-            {
-                // Its own scope and context, so saving the audit row never flushes the caller's pending changes.
-                var audit = scope.ServiceProvider.GetRequiredService<IAuditLogger>();
-                await audit.LogAsync("workflow.guard_refused", "corpus", id, actor, new
-                {
-                    action = request.Action.ToString(),
-                    code = decision.Code,
-                    reason = decision.Reason,
-                    nextStep = decision.NextStep?.Sentence,
-                    nextTool = decision.NextStep?.Tool,
-                    phase = workflow.CurrentPhaseKey,
-                    units = request.UnitIds?.Count ?? 0,
-                    waveId = request.WaveId,
-                    enforced = false,
-                }, ct: ct);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                _logger.LogWarning(ex, "Workflow guard could not write the audit row for {Action} on corpus {CorpusId}", request.Action, id);
-            }
-            return decision;
+            // Its own scope and context, so saving an audit row never flushes the caller's pending changes.
+            return await ApplyAsync(id, snapshot, request, actor, scope.ServiceProvider.GetRequiredService<IAuditLogger>(), ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "Workflow guard could not decide {Action}; allowing it", request.Action);
             return GuardDecision.Allow(request.Action, -1, "the guard could not decide");
         }
+    }
+
+    /// <summary>
+    /// Decide, apply enforcement and the override (<see cref="Resolve"/>), and record what happened: a refusal as a
+    /// warning log line plus a <c>workflow.guard_refused</c> audit row, an Admin override as a <c>workflow.override</c>
+    /// audit row with the action, the reason, the actor and the gate it bypassed.
+    /// </summary>
+    public async Task<GuardDecision> ApplyAsync(Guid corpusId, WorkflowSnapshot snapshot, GuardRequest request, DevPersonaContext? actor,
+        IAuditLogger audit, CancellationToken ct)
+    {
+        var workflow = ProjectWorkflowDeriver.Derive(snapshot);
+        var decision = Resolve(Decide(snapshot, workflow, request), snapshot.EnforceGlobal, snapshot.EnforceProject,
+            request.OverrideReason, actor?.Persona);
+
+        if (decision.Allowed && !decision.Overridden)
+        {
+            _logger.LogDebug("Workflow guard allowed {Action} on corpus {CorpusId} (phase {Phase})", request.Action, corpusId, workflow.CurrentPhaseKey);
+            return decision;
+        }
+
+        if (decision.Overridden)
+            _logger.LogWarning(
+                "Workflow guard: {Actor} overrode {Gate} for {Action} on corpus {CorpusId} — reason: {Reason}",
+                actor?.DisplayName, decision.GateCode, request.Action, corpusId, decision.OverrideReason);
+        else
+            _logger.LogWarning(
+                "Workflow guard refused {Action} on corpus {CorpusId}: {Code} — {Reason} Next step: {NextStep} (phase {Phase}, {Mode})",
+                request.Action, corpusId, decision.Code, decision.Reason, decision.NextStep?.Sentence, workflow.CurrentPhaseKey,
+                decision.Enforced ? "enforced" : snapshot.EnforceGlobal ? "logged only: the project is not enforced" : "logged only: Workflow:Enforce is off");
+        try
+        {
+            if (decision.Overridden)
+                await audit.LogAsync(OverrideEvent, "corpus", corpusId, actor, new
+                {
+                    action = request.Action.ToString(),
+                    reason = decision.OverrideReason,
+                    gate = decision.GateCode,
+                    gateReason = decision.Reason,
+                    phase = workflow.CurrentPhaseKey,
+                    units = request.UnitIds?.Count ?? 0,
+                    waveId = request.WaveId,
+                    pathPrefix = request.PathPrefix,
+                }, ct: ct);
+            else
+                await audit.LogAsync(RefusedEvent, "corpus", corpusId, actor, new
+                {
+                    action = request.Action.ToString(),
+                    code = decision.Code,
+                    gate = decision.GateCode ?? decision.Code,
+                    reason = decision.Reason,
+                    nextStep = decision.NextStep?.Sentence,
+                    nextTool = decision.NextStep?.Tool,
+                    phase = workflow.CurrentPhaseKey,
+                    units = request.UnitIds?.Count ?? 0,
+                    waveId = request.WaveId,
+                    enforced = decision.Enforced,
+                    overrideReason = request.OverrideReason,
+                }, ct: ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Workflow guard could not write the audit row for {Action} on corpus {CorpusId}", request.Action, corpusId);
+            // An override that cannot be audited does not go ahead.
+            if (decision.Overridden)
+                return decision with
+                {
+                    Allowed = false, Overridden = false, Code = "workflow.override_not_audited",
+                    Reason = $"The override could not be recorded in the audit trail, so it was not applied. {decision.Reason}",
+                };
+        }
+        return decision;
+    }
+
+    /// <summary>
+    /// Enforcement and the override, applied to a <see cref="Decide"/> answer (pure). A refusal is enforced only when
+    /// the global switch and the project's setting are both on. An enforced refusal with an override reason goes ahead
+    /// when the actor is an Admin (<see cref="GuardDecision.Overridden"/>), and is refused with 403 otherwise.
+    /// </summary>
+    public static GuardDecision Resolve(GuardDecision d, bool enforceGlobal, bool enforceProject, string? overrideReason, Persona? persona)
+    {
+        if (d.Allowed) return d;
+        var refused = d with { GateCode = d.Code, Enforced = enforceGlobal && enforceProject };
+        if (!refused.Enforced) return refused;
+        var reason = WorkflowOverrides.Normalise(overrideReason);
+        if (reason is null) return refused;
+        if (persona != Persona.Admin)
+            return refused with
+            {
+                Code = OverrideAdminOnly,
+                Reason = $"Only an Admin can override the workflow. {d.Reason}",
+                StatusCode = StatusCodes.Status403Forbidden,
+            };
+        return refused with { Allowed = true, Overridden = true, OverrideReason = reason, Code = "workflow.overridden" };
     }
 
     private static async Task<Guid?> CorpusOfUnitAsync(AppDbContext db, IReadOnlyList<Guid>? units, CancellationToken ct)
@@ -152,6 +287,9 @@ public sealed class WorkflowGuard
 
             case WorkflowAction.StartWorkRun:
             {
+                // Gates on code that already exists (compile, test pack) are not ordered by the workflow.
+                if (request.Stages is { Count: > 0 } st && !st.Any(x => SpecifyStages.Contains(x) || string.Equals(x, "scaffold", StringComparison.OrdinalIgnoreCase)))
+                    return GuardDecision.Allow(action, workflow.CurrentPhase, "gates on existing code are not ordered by the workflow");
                 var specifying = request.Stages is null || request.Stages.Count == 0 || request.Stages.Any(SpecifyStages.Contains);
                 return RequireGates(workflow, action, ProjectWorkflowDeriver.Plan, "Work runs follow the approved plan's waves")
                     ?? CheckUnits(snapshot, workflow, request, specify: specifying);
@@ -255,7 +393,7 @@ public sealed class WorkflowGuard
     {
         // Specify names its unsigned count ("3 of 4 signed · 1 in review …"), the most telling of its two checks.
         var unmet = phase.Gate.Checks.Where(c => c.Required && !c.Met).ToList();
-        var check = unmet.FirstOrDefault(c => c.Label == "Every spec signed") ?? unmet.FirstOrDefault();
+        var check = unmet.FirstOrDefault(c => c.Label == ProjectWorkflowDeriver.SignedCheckLabel) ?? unmet.FirstOrDefault();
         return check is null ? $"wave {wave}'s {phase.Title} gate is not met" : $"wave {wave} — {check.Label.ToLowerInvariant()}: {check.Detail}";
     }
 

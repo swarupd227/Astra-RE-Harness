@@ -22,7 +22,7 @@ public static class WorkEndpoints
     public static IEndpointRouteBuilder MapWorkEndpoints(this IEndpointRouteBuilder app)
     {
         app.MapPost("/api/v1/work-runs", async (
-            WorkRunBody body, WorkRunService work, AppDbContext db, DevPersonaContext actor, CancellationToken ct) =>
+            WorkRunBody body, WorkRunService work, AppDbContext db, DevPersonaContext actor, HttpContext http, CancellationToken ct) =>
         {
             var corpus = await db.Corpora.AsNoTracking().FirstOrDefaultAsync(c => c.Id == body.CorpusId, ct);
             if (corpus is null) return Error(new(404, "corpus.not_found", "No such programme."));
@@ -50,7 +50,8 @@ public static class WorkEndpoints
             }
 
             var (run, preview, startError) = await work.StartAsync(new WorkRunRequest(
-                kind, corpus.Id, routines, stages, label, body.TargetStack, body.BudgetUsd, body.Caps, body.ConversationId, waveId, body.Regenerate), actor, ct);
+                kind, corpus.Id, routines, stages, label, body.TargetStack, body.BudgetUsd, body.Caps, body.ConversationId, waveId, body.Regenerate,
+                Astra.Api.Workflow.WorkflowOverrides.Reason(http, body.Override)), actor, ct);
             if (startError is not null) return Error(startError);
             return Results.Accepted($"/api/v1/work-runs/{run!.Id}", new
             {
@@ -102,7 +103,8 @@ public static class WorkEndpoints
     }
 
     private static IResult Error(WorkError e) =>
-        Results.Json(new { error = new { code = e.Code, message = e.Message } }, statusCode: e.Status);
+        e.Workflow is { } refused ? refused.ToHttpResult()
+        : Results.Json(new { error = new { code = e.Code, message = e.Message } }, statusCode: e.Status);
 }
 
 public sealed record WorkRunBody(
@@ -115,7 +117,8 @@ public sealed record WorkRunBody(
     decimal? BudgetUsd = null,
     Dictionary<string, int>? Caps = null,
     Guid? ConversationId = null,
-    bool Regenerate = false);
+    bool Regenerate = false,
+    Astra.Api.Workflow.WorkflowOverride? Override = null);
 
 /// <param name="Caps">On resume: new per-stage concurrency (extract, scaffold, compile, test-pack), merged into the run's own.</param>
 public sealed record WorkControlBody(decimal? BudgetUsd = null, Dictionary<string, int>? Caps = null);

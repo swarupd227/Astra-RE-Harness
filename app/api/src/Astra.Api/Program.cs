@@ -363,6 +363,7 @@ builder.Services.AddSingleton<Astra.Api.Assembly.AssemblyEquivalenceService>();
 // Guided project workflow (W1): derived per project from existing data; the guard only logs refusals so far.
 builder.Services.AddSingleton<Astra.Api.Workflow.ProjectWorkflowService>();
 builder.Services.AddSingleton<Astra.Api.Workflow.WorkflowGuard>();
+builder.Services.AddSingleton<Astra.Api.Workflow.ProjectDecisionService>();
 builder.Services.AddScoped<Astra.Api.Validation.GoldenDatasetScorer>();
 builder.Services.AddHttpClient("gfortran");
 builder.Services.AddScoped<Astra.Api.Validation.GfortranClient>();
@@ -1292,6 +1293,39 @@ using (var scope = app.Services.CreateScope())
              WHERE c.kind = 'programme';
             CREATE UNIQUE INDEX IF NOT EXISTS ux_conversations_programme_corpus
               ON conversations (corpus_id) WHERE kind = 'programme';
+            """);
+
+        // Guided workflow W2 — the Admin's recorded decision per project (history kept: a new decision supersedes the
+        // previous one) and code units deferred out of the Specify gate with a reason.
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS project_decisions (
+                id                 uuid         PRIMARY KEY,
+                corpus_id          uuid         NOT NULL,
+                version            integer      NOT NULL,
+                target_stack       varchar(64)  NOT NULL,
+                mode               varchar(16)  NOT NULL,
+                scope_kind         varchar(16)  NOT NULL,
+                scope_json         text         NOT NULL DEFAULT '[]',
+                use_templates      boolean      NOT NULL DEFAULT false,
+                rationale          text         NOT NULL DEFAULT '',
+                decided_by         varchar(160) NOT NULL,
+                decided_by_persona varchar(32)  NOT NULL,
+                decided_at         timestamptz  NOT NULL,
+                superseded_at      timestamptz  NULL,
+                superseded_by      uuid         NULL
+            );
+            CREATE INDEX IF NOT EXISTS "IX_project_decisions_corpus_id_decided_at" ON project_decisions (corpus_id, decided_at);
+            CREATE TABLE IF NOT EXISTS workflow_deferrals (
+                id                  uuid         PRIMARY KEY,
+                corpus_id           uuid         NOT NULL,
+                subroutine_id       uuid         NOT NULL,
+                reason              text         NOT NULL,
+                deferred_by         varchar(160) NOT NULL,
+                deferred_by_persona varchar(32)  NOT NULL,
+                deferred_at         timestamptz  NOT NULL,
+                lifted_at           timestamptz  NULL
+            );
+            CREATE INDEX IF NOT EXISTS "IX_workflow_deferrals_corpus_id_subroutine_id" ON workflow_deferrals (corpus_id, subroutine_id);
             """);
 
         // Phase 14.0 — merge any already-approved (PRODUCTION) archetype

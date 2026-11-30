@@ -297,6 +297,8 @@ public sealed class IngestPipeline
             FileCount = req.Files.Count,
             TotalLoc = 0,
             OwnerId = null,
+            // A project created from W2 on runs the guided workflow enforced; older projects stay log-only.
+            SettingsJson = Artefacts.ProjectSettings.ForNewProject().ToJson(),
             CreatedAt = now,
             UpdatedAt = now,
         };

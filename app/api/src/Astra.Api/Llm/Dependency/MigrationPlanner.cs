@@ -76,16 +76,20 @@ public sealed class MigrationPlanner
         string strategyName,
         DevPersonaContext? actor,
         CancellationToken ct = default,
-        string strategyOptionsJson = "{}")
+        string strategyOptionsJson = "{}",
+        string? overrideReason = null)
     {
         if (!_strategiesByName.TryGetValue(strategyName, out var strategy))
             throw new ArgumentException(
                 $"Strategy '{strategyName}' is not registered. " +
                 $"Available: {string.Join(", ", _strategiesByName.Keys.OrderBy(s => s))}.");
 
-        // The guided workflow (W1: a refusal is logged with the right next step, never enforced).
+        // The guided workflow: refused (WorkflowRefusedException → 409) when out of order on an enforced project.
         if (_guard is not null)
-            await _guard.CheckAsync(corpusId, new Workflow.GuardRequest(Workflow.WorkflowAction.GeneratePlan), actor, ct);
+        {
+            var verdict = await _guard.CheckAsync(corpusId, new Workflow.GuardRequest(Workflow.WorkflowAction.GeneratePlan, OverrideReason: overrideReason), actor, ct);
+            if (verdict.Blocks) throw new Workflow.WorkflowRefusedException(verdict);
+        }
 
         var graph = await _graphBuilder.BuildAsync(corpusId, ct)
             ?? throw new InvalidOperationException(
@@ -147,14 +151,17 @@ public sealed class MigrationPlanner
     /// plan for the same (corpusId, sourceVersionId) tuple.
     /// </summary>
     public async Task<MigrationPlan> ApproveAsync(
-        Guid planId, DevPersonaContext? actor, CancellationToken ct = default)
+        Guid planId, DevPersonaContext? actor, CancellationToken ct = default, string? overrideReason = null)
     {
         var plan = await _db.MigrationPlans.FirstOrDefaultAsync(p => p.Id == planId, ct)
             ?? throw new InvalidOperationException($"Migration plan {planId} not found.");
         if (plan.Status != "draft")
             throw new InvalidOperationException($"Plan {planId} is in status '{plan.Status}'; only drafts can be approved.");
         if (_guard is not null)
-            await _guard.CheckAsync(plan.CorpusId, new Workflow.GuardRequest(Workflow.WorkflowAction.ApprovePlan), actor, ct);
+        {
+            var verdict = await _guard.CheckAsync(plan.CorpusId, new Workflow.GuardRequest(Workflow.WorkflowAction.ApprovePlan, OverrideReason: overrideReason), actor, ct);
+            if (verdict.Blocks) throw new Workflow.WorkflowRefusedException(verdict);
+        }
 
         var now = DateTimeOffset.UtcNow;
         // Archive any existing approved plan for the same (corpus, version).
