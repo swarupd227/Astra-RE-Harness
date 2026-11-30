@@ -44,6 +44,18 @@ public static class ConversationEndpoints
         app.MapGet("/api/v1/copilot/agents", async (Narrator narrator, AppDbContext db, CancellationToken ct) =>
         {
             var active = narrator.ActiveByAgent();
+            // The rail follows the same rule as the rail's programmes: a test / scratch project's runs are not shown.
+            var runCorpora = active.Values.SelectMany(l => l).Select(t => t.CorpusId).OfType<Guid>().Distinct().ToList();
+            if (runCorpora.Count > 0)
+            {
+                var testIds = (await db.Corpora.AsNoTracking().Where(c => runCorpora.Contains(c.Id))
+                        .Select(c => new { c.Id, c.Name, c.SettingsJson }).ToListAsync(ct))
+                    .Where(c => Artefacts.ProjectSettings.IsTestProject(c.Name, c.SettingsJson))
+                    .Select(c => c.Id).ToHashSet();
+                if (testIds.Count > 0)
+                    active = active.ToDictionary(kv => kv.Key,
+                        kv => kv.Value.Where(t => t.CorpusId is not { } cid || !testIds.Contains(cid)).ToList());
+            }
             var lastPosts = await db.ConversationMessages.AsNoTracking()
                 .Where(m => m.Role == "agent" && m.Agent != null && m.HiddenAt == null)
                 .GroupBy(m => m.Agent!)

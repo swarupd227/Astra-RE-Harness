@@ -83,11 +83,22 @@ export function MissionControl({
 
   return (
     <section data-testid="mission-control" aria-label="Home" className="mb-8 space-y-6">
-      <div>
-        <h2 className="text-h-md font-semibold text-ink-primary">Your migration estate</h2>
-        <p className="mt-0.5 text-caption text-ink-secondary">
-          Where every programme stands, and what to do next. Ask the agents anything in the box below.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-h-md font-semibold text-ink-primary">Your migration estate</h2>
+          <p className="mt-0.5 text-caption text-ink-secondary">
+            Where every programme stands, and what to do next. Ask the agents anything in the box below.
+          </p>
+        </div>
+        {programmes.length > 0 && (
+          <Link
+            to="/projects/new"
+            data-testid="home-add-project"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line px-3 py-1.5 text-caption font-medium text-ink-primary hover:border-volt hover:text-volt-ink focus-visible:outline-2 focus-visible:outline-volt"
+          >
+            Add a programme <ArrowRight size={13} aria-hidden="true" />
+          </Link>
+        )}
       </div>
 
       {/* Four numbers that answer "how are we doing" */}

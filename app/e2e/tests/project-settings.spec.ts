@@ -119,6 +119,9 @@ test.describe('Project settings · UI', () => {
 
   test('the New-project page offers the optional kinds; source code is always on', async ({ page }) => {
     await page.goto('/projects/new');
+    // A first run only needs source code, so the other kinds are folded until asked for.
+    await expect(page.getByTestId('artefact-kind-picker')).toBeHidden();
+    await page.getByTestId('artefact-kinds-fold').locator('summary').click();
     const picker = page.getByTestId('artefact-kind-picker');
     await expect(picker).toBeVisible();
     const code = page.getByTestId('artefact-kind-code');

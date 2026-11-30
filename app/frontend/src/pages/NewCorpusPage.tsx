@@ -40,7 +40,11 @@ export function NewCorpusPage() {
   const qc = useQueryClient();
 
   const [mode, setMode] = useState<Mode>('upload');
-  const [name, setName] = useState('');
+  const [name, setNameState] = useState('');
+  // The name follows the source (repository or archive name) until the user types one of their own.
+  const [nameTouched, setNameTouched] = useState(false);
+  const setName = (v: string) => { setNameTouched(true); setNameState(v); };
+  const [isTest, setIsTest] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
   const [dragging, setDragging] = useState(false);
   const [rejected, setRejected] = useState<string[]>([]);
@@ -89,9 +93,16 @@ export function NewCorpusPage() {
               branch: branch.trim() || undefined,
               sourceRoot: sourceRoot.trim() || undefined,
             });
-      if (artefactKinds.length > 0 && result.corpusId && result.state === 'PARSED') {
+      if ((artefactKinds.length > 0 || isTest) && result.corpusId && result.state === 'PARSED') {
         try {
-          await api.putCorpusSettings(result.corpusId, { ...EMPTY_PROJECT_SETTINGS, artefactKinds });
+          // Merge into what the project already has (a default target, workflow …), never replace it.
+          const current = await api.getCorpusSettings(result.corpusId).catch(() => EMPTY_PROJECT_SETTINGS);
+          await api.putCorpusSettings(result.corpusId, {
+            ...EMPTY_PROJECT_SETTINGS,
+            ...current,
+            ...(artefactKinds.length > 0 ? { artefactKinds } : {}),
+            ...(isTest ? { test: true } : {}),
+          });
         } catch {
           // The project exists and is usable; the kinds can be set again on the settings page.
         }
@@ -130,6 +141,7 @@ export function NewCorpusPage() {
     // Surface skipped files instead of dropping them silently.
     setRejected(rej);
     if (accepted.length === 0) return;
+    if (!nameTouched && files.length === 0) setNameState(nameFromFiles(accepted));
     setFiles((prev) => {
       const seen = new Set(prev.map((p) => `${p.name}:${p.size}`));
       const merged = [...prev];
@@ -186,26 +198,6 @@ export function NewCorpusPage() {
             </button>
           </div>
 
-          <FieldRow
-            label="Project name"
-            htmlFor="corpus-name"
-            hint={nameTaken ? 'A project with this name already exists — choose another name.' : 'Displayed in the projects list. Must be unique.'}
-            required
-          >
-            <input
-              id="corpus-name"
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. legacy inventory subset"
-              className={inputClass}
-              data-testid="corpus-name"
-              disabled={ingest.isPending || ingest.isSuccess}
-              required
-              aria-describedby="corpus-name-hint"
-              aria-invalid={nameTaken || undefined}
-            />
-          </FieldRow>
 
           {/* Phase 9.2.a — language picker. Default 'Auto-detect' keeps
               the existing extension-based heuristic; picking a specific
@@ -328,12 +320,15 @@ export function NewCorpusPage() {
             </FieldRow>
           ) : (
             <>
-              <FieldRow label="Git URL" htmlFor="git-url" hint="HTTPS clone URL. The API container must be able to reach this host." required>
+              <FieldRow label="Git URL" htmlFor="git-url" hint="Public HTTPS clone URL (GitHub, GitLab …), or a Git host the platform can reach." required>
                 <input
                   id="git-url"
                   type="url"
                   value={gitUrl}
-                  onChange={(e) => setGitUrl(e.target.value)}
+                  onChange={(e) => {
+                    setGitUrl(e.target.value);
+                    if (!nameTouched) setNameState(nameFromGitUrl(e.target.value));
+                  }}
                   placeholder="https://github.com/your-org/legacy-source.git"
                   className={inputClass}
                   data-testid="git-url"
@@ -369,10 +364,48 @@ export function NewCorpusPage() {
             </>
           )}
 
-          <div role="group" aria-labelledby="artefact-kinds-label">
-            <p id="artefact-kinds-label" className="text-body font-medium text-ink-primary">
-              Other evidence this project will take (optional)
-            </p>
+          <FieldRow
+            label="Project name"
+            htmlFor="corpus-name"
+            hint={nameTaken ? 'A project with this name already exists — choose another name.' : nameTouched || !name ? 'Displayed in the projects list. Must be unique.' : 'Taken from the source — change it if you like. Must be unique.'}
+            required
+          >
+            <input
+              id="corpus-name"
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. legacy inventory subset"
+              className={inputClass}
+              data-testid="corpus-name"
+              disabled={ingest.isPending || ingest.isSuccess}
+              required
+              aria-describedby="corpus-name-hint"
+              aria-invalid={nameTaken || undefined}
+            />
+          </FieldRow>
+
+          <label className="flex items-start gap-2 text-body text-ink-primary" data-testid="corpus-test-label">
+            <input
+              type="checkbox"
+              checked={isTest}
+              onChange={(e) => setIsTest(e.target.checked)}
+              disabled={ingest.isPending || ingest.isSuccess}
+              className="mt-1 accent-volt"
+              data-testid="corpus-test"
+            />
+            <span>
+              Test or scratch project
+              <span className="block text-caption text-ink-tertiary">
+                Kept out of Home, the dashboard and estate totals. Can be changed later in project settings.
+              </span>
+            </span>
+          </label>
+
+          <details role="group" aria-labelledby="artefact-kinds-label" open={artefactKinds.length > 0} data-testid="artefact-kinds-fold">
+            <summary id="artefact-kinds-label" className="cursor-pointer text-body font-medium text-ink-primary">
+              Other evidence this project will take (optional{artefactKinds.length > 0 ? ` · ${artefactKinds.length} chosen` : ''})
+            </summary>
             <p className="mt-0.5 text-caption text-ink-secondary">
               Tick what you plan to add besides source code — the files themselves go on the project page after it
               is created, and this can be changed any time in project settings.
@@ -384,7 +417,7 @@ export function NewCorpusPage() {
                 disabled={ingest.isPending || ingest.isSuccess}
               />
             </div>
-          </div>
+          </details>
 
           {/* Always reachable: the evidence list above is long, the action should not be 1 800 px down. */}
           <div className="sticky bottom-0 -mx-6 -mb-6 flex items-center justify-end gap-3 border-t border-line-subtle bg-raised/95 px-6 py-3 backdrop-blur">
@@ -434,6 +467,20 @@ export function NewCorpusPage() {
       )}
     </div>
   );
+}
+
+/** "https://github.com/org/SimpleBankProject.git" → "SimpleBankProject". */
+export function nameFromGitUrl(url: string): string {
+  const path = url.trim().replace(/[?#].*$/, '').replace(/\/+$/, '');
+  const last = path.split(/[/:]/).pop() ?? '';
+  return last.replace(/\.git$/i, '');
+}
+
+/** One archive → its name without ".zip"; loose files → the first file's folder-less name. */
+function nameFromFiles(picked: File[]): string {
+  const zip = picked.find((f) => f.name.toLowerCase().endsWith('.zip'));
+  const base = (zip ?? picked[0]).name;
+  return zip ? base.replace(/\.zip$/i, '') : base.replace(/\.[^.]+$/, '');
 }
 
 // ────────────────────────────────────────────────────────────────────

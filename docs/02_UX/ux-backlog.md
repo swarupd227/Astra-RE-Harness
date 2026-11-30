@@ -455,17 +455,17 @@ screen. Review it on the next spec an SME signs.
 ## End-to-end UI run (2026-11-28, Azure, Engineer → SME → Engineer)
 Repo: janiceoliviagrace/SimpleBankProject (MIT, one `Main.java`, 4.5 KB), project "UX run - SimpleBankProject (Java)".
 Findings so far (open):
-E1. **Starting a project from Home** — the only above-the-fold way in is the small "New programme" link in the rail; the
+E1. **(Done)** **Starting a project from Home** — the only above-the-fold way in is the small "New programme" link in the rail; the
     estate summary has no "Add project". Add one beside the KPIs (empty-state already has "Add a programme").
 E2. **"Programme" vs "project"** — the rail, Home and the thread say programme; the nav, pages and forms say project.
     Pick one word (project) for the user-facing UI.
-E3. **New project form order** — the project name comes before the Git URL and is not suggested from it. Put the source
+E3. **(Done)** **New project form order** — the project name comes before the Git URL and is not suggested from it. Put the source
     first and pre-fill the name from the repository ("SimpleBankProject").
-E4. **Git URL hint** — "The API container must be able to reach this host" is platform jargon. Say "Public HTTPS URL, or a
+E4. **(Done)** **Git URL hint** — "The API container must be able to reach this host" is platform jargon. Say "Public HTTPS URL, or a
     host the platform can reach".
-E5. **Ten evidence kinds open on the form** — a first run only needs source code; fold "Other evidence" by default.
-E6. **No way to mark a project as test/scratch at creation** — only later in settings; offer it on the form.
-E7. **Rail agents list shows a test project's run** ("Programme · 1 active run — php-facts-e2e-…") — the agent list should
+E5. **(Done)** **Ten evidence kinds open on the form** — a first run only needs source code; fold "Other evidence" by default.
+E6. **(Done)** **No way to mark a project as test/scratch at creation** — only later in settings; offer it on the form.
+E7. **(Done)** **Rail agents list shows a test project's run** ("Programme · 1 active run — php-facts-e2e-…") — the agent list should
     follow the same test-project rule as the rail's programmes.
 Run 1 — Java (SimpleBankProject, `Bank.withdraw`): created, extracted (58 s), routed, reviewed (5 accept, 2 reject with
 reasons, 3 questions answered), signed. **Blocked at code generation**: no target stack can build Java today.
