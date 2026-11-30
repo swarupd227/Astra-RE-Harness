@@ -804,6 +804,8 @@ public sealed class CopilotOrchestrator
         "sign_all_in_review" => "Signing the review queue in bulk",
         "generate_scaffold" => "Starting code generation",
         "run_gate" => "Starting the gate",
+        "verify_wave" => "Queueing the equivalence checks",
+        "run_acceptance_tests" => "Starting the acceptance tests",
         "generate_docs" => "Starting documentation",
         "generate_migration_plan" => "Drafting the migration plan",
         _ => tool.Replace('_', ' '),

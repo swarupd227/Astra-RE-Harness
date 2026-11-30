@@ -268,6 +268,8 @@ public sealed class MockCopilotBrain : ICopilotBrain
         "approve_migration_plan" => "preparing the plan approval",
         "defer_units" => "preparing the deferral",
         "review_equivalence" => "preparing the equivalence review",
+        "verify_wave" => "preparing the wave's equivalence run",
+        "run_acceptance_tests" => "preparing the acceptance tests",
         "grant_workflow_override" => "preparing the standing override",
         "revoke_workflow_override" => "preparing to revoke the override",
         _ => "working on it",
@@ -310,6 +312,7 @@ public sealed class MockCopilotBrain : ICopilotBrain
             return ("sign_all_in_review", new { });
         if (RouteDecision(t, text) is { } decision) return decision;
         if (RouteEquivalenceReview(t, text) is { } review) return review;
+        if (RouteVerification(t) is { } verification) return verification;
         if (Regex.IsMatch(t, @"\bapprove (the |this )?(draft )?(migration )?plan\b"))
             return ("approve_migration_plan", new { });
         if (Regex.IsMatch(t, @"^\s*(please\s+)?defer\b"))
@@ -476,6 +479,34 @@ public sealed class MockCopilotBrain : ICopilotBrain
             verdict = mustFix ? "must_fix" : "accepted",
             reason = because.Success ? because.Groups[1].Value.Trim().TrimEnd('.') : null,
         });
+    }
+
+    /// <summary>
+    /// W5: "Run the acceptance tests (for wave 2)", "Show the acceptance results", "Verify the wave", "Verify wave 2",
+    /// "Run equivalence for the wave". Before the wave-run rule, which also matches "run … wave".
+    /// </summary>
+    internal static (string Tool, object Input)? RouteVerification(string t)
+    {
+        var waveNo = Regex.Match(t, @"\bwave\s+(\d+)\b").Groups[1].Value;
+        int? wave = waveNo.Length > 0 ? int.Parse(waveNo) : null;
+        if (Regex.IsMatch(t, @"\bacceptance (tests?|results?)\b"))
+        {
+            if (Regex.IsMatch(t, @"\b(show|how did|how are|status|results?)\b") && !Regex.IsMatch(t, @"\b(run|re-?run|execute|regenerate|write)\b"))
+                return ("get_assembly", new { });
+            // The assembly card's button names the application: "Run the acceptance tests of assembly <id>".
+            var assembly = Regex.Match(t, @"\bassembly\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b").Groups[1].Value;
+            if (Regex.IsMatch(t, @"\b(run|re-?run|execute|start|regenerate|rewrite|write)\b"))
+                return ("run_acceptance_tests", new
+                {
+                    assemblyId = assembly.Length > 0 ? assembly : null,
+                    wave,
+                    regenerate = Regex.IsMatch(t, @"\b(regenerate|rewrite)\b|\bwrite\b.*\bagain\b"),
+                });
+        }
+        if (Regex.IsMatch(t, @"^\s*(please\s+)?(re-?)?verify\s+(the\s+|this\s+)?((current|next)\s+)?(wave|code units)\b")
+            || Regex.IsMatch(t, @"\b(run|check|measure|compare)\b.*\bequivalen(ce|t)\b.*\b(wave|every code unit|all (the )?(code )?units)\b"))
+            return ("verify_wave", new { wave, rerun = Regex.IsMatch(t, @"\bagain\b|\bre-?run\b|\bre-?verify\b|\bfrom scratch\b") });
+        return null;
     }
 
     /// <summary>"What's next for this project?", "show the workflow", "which phase are we in": the guided workflow.</summary>

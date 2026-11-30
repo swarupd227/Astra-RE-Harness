@@ -62,6 +62,7 @@ public sealed class Narrator
         var ct = _lifetime.ApplicationStopping;
         string? lastStage = null;
         var progressMilestone = 0;
+        var acceptanceHalfway = false;
         var started = DateTimeOffset.UtcNow;
         var work = new Astra.Api.Work.WorkNarration();
         // W3: the workflow as the run starts, so its end can say what changed (a gate met, a wave unlocked) and what is next.
@@ -124,6 +125,20 @@ public sealed class Narrator
                             if (evt.Data is Astra.Api.Work.WorkRunSnapshot snapshot && work.Next(snapshot) is { } note)
                                 await PostWorkNoteAsync(t, snapshot, note, ct);
                             break;
+                        // W5: acceptance tests (their own run, or part of an assembly): a halfway figure.
+                        case "progress" when t.Kind is "acceptance" or "assembly" && evt.Stage == "acceptance":
+                        {
+                            var adata = ToElement(evt.Data);
+                            if (!acceptanceHalfway && adata.TryGetProperty("total", out var atotal) && adata.TryGetProperty("done", out var adone)
+                                && atotal.ValueKind == JsonValueKind.Number && adone.ValueKind == JsonValueKind.Number
+                                && atotal.GetInt32() > Astra.Api.Acceptance.AcceptanceRunner.ClassesPerBatch
+                                && adone.GetInt32() * 2 >= atotal.GetInt32() && adone.GetInt32() < atotal.GetInt32())
+                            {
+                                acceptanceHalfway = true;
+                                await PostAsync(t, $"Halfway: {adone.GetInt32():N0} / {atotal.GetInt32():N0} acceptance test classes run.", null, null, ct);
+                            }
+                            break;
+                        }
                         case "stage" when t.Kind == "pattern-analysis":
                             if (evt.Stage is { Length: > 0 } && evt.Stage != lastStage)
                             {
@@ -370,6 +385,27 @@ public sealed class Narrator
                     suggestions.Add(new("Why did it fail?", $"Explain why the assembled application {a.Name} failed and what would fix it"));
                     if (a.ExcludedCount > 0) suggestions.Add(new("Fix the left-out units", $"Fix until green the code units left out of {a.Name}"));
                 }
+                if (Astra.Api.Acceptance.AcceptanceRules.ReadReport(a.AcceptanceJson) is { Status: Astra.Api.Acceptance.AcceptanceStatus.Failed })
+                    suggestions.Add(new("Acceptance results", "Show the acceptance results"));
+                break;
+            }
+            case "acceptance":
+            {
+                // The run's id is its own: the assembly whose report it wrote is the one carrying that run id.
+                var rows = await db.ModuleAssemblies.AsNoTracking().Where(x => x.CorpusId == t.CorpusId).OrderByDescending(x => x.CreatedAt).Take(100).ToListAsync(ct);
+                var a = rows.FirstOrDefault(x => Astra.Api.Acceptance.AcceptanceRules.ReadReport(x.AcceptanceJson)?.RunId == t.RunId);
+                if (a is not null) artifacts.Add(CopilotToolRegistry.AssemblyArtifact(a));
+                var report = Astra.Api.Acceptance.AcceptanceRules.ReadReport(a?.AcceptanceJson);
+                var cost = report is { Calls: > 0 }
+                    ? $" {report.Calls:N0} model call(s), ${report.CostUsd:0.00}" + (report.CacheHits > 0 ? $"; {report.CacheHits:N0} test(s) reused from the cache." : ".")
+                    : report is { CacheHits: > 0 } ? $" {report.CacheHits:N0} test(s) reused from the cache; no model call." : "";
+                markdown = $"**{t.Label}**: {summary}{cost}";
+                if (report is { Status: Astra.Api.Acceptance.AcceptanceStatus.Failed })
+                {
+                    suggestions.Add(new("Acceptance results", "Show the acceptance results"));
+                    if (report.Counts.NotGenerated + report.Counts.NotRun > 0) suggestions.Add(new("Run them again", "Run the acceptance tests"));
+                }
+                else if (state == "FAILED") suggestions.Add(new("Try again", "Run the acceptance tests"));
                 break;
             }
             case "work-run":
@@ -430,9 +466,9 @@ public sealed class Narrator
                     var chip = Astra.Api.Workflow.WorkflowNarration.Chip(after);
                     if (change is not null)
                         markdown += "\n\n" + change.Markdown;
-                    else if (t.Kind is "work-run" or "assembly")
+                    else if (t.Kind is "work-run" or "assembly" or "acceptance")
                         markdown += "\n\n" + Astra.Api.Workflow.WorkflowNarration.NextStepLine(after);
-                    if (change is not null || t.Kind is "work-run" or "assembly")
+                    if (change is not null || t.Kind is "work-run" or "assembly" or "acceptance")
                     {
                         suggestions.RemoveAll(x => x.Intent == chip.Intent);
                         suggestions.Insert(0, chip);

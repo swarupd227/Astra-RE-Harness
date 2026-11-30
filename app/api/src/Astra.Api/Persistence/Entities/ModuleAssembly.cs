@@ -34,6 +34,11 @@ public sealed class ModuleAssembly
     public int TestsTotal { get; set; }
     public int TestsFailed { get; set; }
     public string Summary { get; set; } = "";
+    /// <summary>
+    /// W5: the acceptance tests run on this application from the requirements pack, requirement by requirement
+    /// (<see cref="Astra.Api.Acceptance.AcceptanceReport"/>); null = never run.
+    /// </summary>
+    public string? AcceptanceJson { get; set; }
     public string? CreatedBy { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? CompletedAt { get; set; }

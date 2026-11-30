@@ -27,6 +27,7 @@ public sealed partial class CopilotToolRegistry
                 ("wave", Int("Migration wave number of the latest plan. Optional.")),
                 ("units", Arr("Code unit names or ids. Optional.")),
                 ("requireTests", Bool("Only include units whose test pack passes (default: units that compile).")),
+                ("acceptanceTests", Bool("java-spring: also write (model calls, cached; the Confirm card states the estimated cost) and run acceptance tests from the requirements pack. Default true; false to assemble without them.")),
                 ("name", Str("Name for the application. Optional.")),
                 ("targetStack", Str("Target stack; java-spring (default) is the one that can be assembled so far."))),
             Describe = async (input, ctx) =>
@@ -36,15 +37,51 @@ public sealed partial class CopilotToolRegistry
                     : ReadInt(input, "wave") is { } w ? $"wave {w}'s code units"
                     : ReadArray(input, "units").Count is var n and > 0 ? $"{n} code unit{(n == 1 ? "" : "s")}"
                     : "every code unit";
-                return $"assemble {what} of {corpus?.Name ?? "this programme"} into one application, then build it and run all its tests together";
+                var sentence = $"assemble {what} of {corpus?.Name ?? "this programme"} into one application, then build it and run all its tests together";
+                var target = Read(input, "targetStack") is { Length: > 0 } t ? t.Trim().ToLowerInvariant() : Acceptance.AcceptanceService.Stack;
+                if (corpus is not null && target == Acceptance.AcceptanceService.Stack && ReadBoolOr(input, "acceptanceTests", true))
+                {
+                    var requirements = (await Acceptance.AcceptanceService.LoadRequirementsAsync(ctx.Db, corpus.Id, corpus.LatestVersionId, ctx.Ct)).Count;
+                    if (requirements > 0)
+                    {
+                        var svc = ctx.Services.GetRequiredService<Acceptance.AcceptanceService>();
+                        sentence += $", and write and run acceptance tests for the requirements it covers ({requirements} in the pack, at most {svc.MaxNewPerRun} new tests, {svc.RequirementsPerCall} per model call; {svc.CostPhrase(requirements)})";
+                    }
+                }
+                return sentence;
             },
             Execute = AssembleModuleAsync,
         });
         _tools.Add(new CopilotTool
         {
+            Name = "run_acceptance_tests",
+            Agent = "validation",
+            Mutating = true,
+            AllowedPersonas = new[] { Persona.Engineer },
+            Description = "Write (from the project's requirements pack: functional requirements and process flows) and run the acceptance tests of an assembled java-spring application, recording pass / fail / did not compile / not covered per requirement on the assembly (the Verify gate reads it). Tests are cached by their inputs; regenerate=true writes them again. Defaults to the latest java-spring assembly (of the wave, when one is named). Runs in the background and is narrated. Engineer only. Use for 'run the acceptance tests', 'run the acceptance tests for wave 2'. Assembling already runs them.",
+            InputSchema = Obj(
+                ("corpusId", Str("Programme id or name. Optional in a programme thread.")),
+                ("assemblyId", Str("Assembly id. Optional.")),
+                ("wave", Int("Wave number of the approved plan. Optional.")),
+                ("regenerate", Bool("Write every test again instead of reusing cached ones. Default false."))),
+            Describe = async (input, ctx) =>
+            {
+                var (corpus, assembly, failure) = await AcceptanceTargetAsync(input, ctx);
+                if (assembly is null) return $"run the acceptance tests (it will report: {failure?.Summary})";
+                var requirements = (await Acceptance.AcceptanceService.LoadRequirementsAsync(ctx.Db, corpus!.Id, assembly.SourceVersionId, ctx.Ct)).Count;
+                var svc = ctx.Services.GetRequiredService<Acceptance.AcceptanceService>();
+                return $"run the acceptance tests of \"{assembly.Name}\" against {requirements} requirement(s): write the missing tests "
+                    + (ReadBool(input, "regenerate") ? "(all of them again) " : "(cached ones are reused) ")
+                    + $"with model calls ({svc.RequirementsPerCall} requirements per call, at most {svc.MaxNewPerRun} new tests), then build and run them on the assembled application; "
+                    + svc.CostPhrase(requirements);
+            },
+            Execute = RunAcceptanceTestsAsync,
+        });
+        _tools.Add(new CopilotTool
+        {
             Name = "get_assembly",
             Agent = "migration",
-            Description = "An assembled application: which code units it holds, which were left out and why, what is held once, the disagreements found, and whether it builds and its tests pass. Defaults to the programme's latest. Use for 'how did the assembly go', 'show the assembled application'.",
+            Description = "An assembled application: which code units it holds, which were left out and why, what is held once, the disagreements found, whether it builds and its tests pass, and each requirement's acceptance test result (passed, failed, did not compile, not run, no test, not covered). Defaults to the programme's latest. Use for 'how did the assembly go', 'show the assembled application', 'show the acceptance results'.",
             InputSchema = Obj(
                 ("assemblyId", Str("Assembly id. Optional.")),
                 ("corpusId", Str("Programme id or name. Optional in a programme thread."))),
@@ -83,7 +120,7 @@ public sealed partial class CopilotToolRegistry
         }
 
         var request = new AssemblyRequest(Read(input, "pathPrefix"), waveId, unitIds.Count > 0 ? unitIds : null, target,
-            ReadBool(input, "requireTests"), Read(input, "name"), OverrideReasonOf(input));
+            ReadBool(input, "requireTests"), Read(input, "name"), OverrideReasonOf(input), ReadBoolOr(input, "acceptanceTests", true));
         Persistence.Entities.ModuleAssembly row;
         try
         {
@@ -113,6 +150,78 @@ public sealed partial class CopilotToolRegistry
             row.Id);
     }
 
+    private static bool ReadBoolOr(JsonElement input, string name, bool fallback) =>
+        input.ValueKind == JsonValueKind.Object && input.TryGetProperty(name, out var v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? v.GetBoolean() : fallback;
+
+    /// <summary>The assembly the acceptance tests run on: the one named, else the wave's latest, else the project's latest java-spring one.</summary>
+    private static async Task<(Persistence.Entities.Corpus? Corpus, Persistence.Entities.ModuleAssembly? Assembly, ToolResult? Failure)> AcceptanceTargetAsync(
+        JsonElement input, ToolContext ctx)
+    {
+        Persistence.Entities.ModuleAssembly? a = null;
+        Persistence.Entities.Corpus? corpus = null;
+        if (Read(input, "assemblyId") is { Length: > 0 } s && Guid.TryParse(s, out var id))
+        {
+            a = await ctx.Db.ModuleAssemblies.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ctx.Ct);
+            if (a is not null) corpus = await ctx.Db.Corpora.AsNoTracking().FirstOrDefaultAsync(c => c.Id == a.CorpusId, ctx.Ct);
+        }
+        else
+        {
+            corpus = await ResolveCorpusAsync(input, ctx);
+            if (corpus is null) return (null, null, ToolResult.Failure("corpus.not_found", "Which programme? Name it, or ask from its thread."));
+            var rows = await ctx.Db.ModuleAssemblies.AsNoTracking()
+                .Where(x => x.CorpusId == corpus.Id && x.TargetStack == Acceptance.AcceptanceService.Stack)
+                .OrderByDescending(x => x.CreatedAt).Take(100).ToListAsync(ctx.Ct);
+            if (ReadInt(input, "wave") is { } waveNo)
+            {
+                var plan = await ctx.Db.MigrationPlans.AsNoTracking()
+                    .Where(p => p.CorpusId == corpus.Id && p.ArchivedAt == null)
+                    .OrderByDescending(p => p.Status == "approved").ThenByDescending(p => p.CreatedAt)
+                    .Select(p => (Guid?)p.Id).FirstOrDefaultAsync(ctx.Ct);
+                var waveId = plan is null ? null : await ctx.Db.MigrationWaves.AsNoTracking()
+                    .Where(w => w.MigrationPlanId == plan && w.WaveNumber == waveNo).Select(w => (Guid?)w.Id).FirstOrDefaultAsync(ctx.Ct);
+                if (waveId is null) return (corpus, null, ToolResult.Failure("wave.not_found", $"{corpus.Name} has no wave {waveNo} in its migration plan."));
+                a = rows.FirstOrDefault(x => Astra.Api.Workflow.ProjectWorkflowService.WaveIdOf(x.SelectionJson) == waveId);
+                if (a is null) return (corpus, null, ToolResult.Failure("assembly.not_found", $"Wave {waveNo} of {corpus.Name} has no assembled java-spring application yet — say \"Assemble wave {waveNo}\"."));
+            }
+            else a = rows.FirstOrDefault();
+        }
+        return a is null || corpus is null
+            ? (corpus, null, ToolResult.Failure("assembly.not_found", "No assembled java-spring application yet — ask me to assemble a module or a wave first."))
+            : (corpus, a, null);
+    }
+
+    private static async Task<ToolResult> RunAcceptanceTestsAsync(JsonElement input, ToolContext ctx)
+    {
+        var (corpus, assembly, failure) = await AcceptanceTargetAsync(input, ctx);
+        if (assembly is null || corpus is null) return failure!;
+        if (Acceptance.AcceptanceService.Refusal(assembly, DateTimeOffset.UtcNow) is { } refusal)
+            return ToolResult.Failure(refusal.Code, refusal.Message);
+        var requirements = (await Acceptance.AcceptanceService.LoadRequirementsAsync(ctx.Db, corpus.Id, assembly.SourceVersionId, ctx.Ct)).Count;
+        if (requirements == 0)
+            return ToolResult.Failure("acceptance.no_requirements",
+                $"{corpus.Name} has no functional requirements or process flows to test against. Generate the requirements pack first (the documentation run's functional-requirement and process-flow stages).");
+        var runId = await ctx.Services.GetRequiredService<Acceptance.AcceptanceService>()
+            .StartAsync(ctx.Db, assembly, ReadBool(input, "regenerate"), ctx.Actor.Persona, ctx.Actor.DisplayName, ctx.Ct);
+        ctx.Services.GetRequiredService<Narrator>().Track(runId, ctx.ConversationId, Acceptance.AcceptanceService.Agent, "acceptance", assembly.Name, corpus.Id,
+            ctx.Actor.Persona.ToString().ToLowerInvariant(), ctx.Actor.DisplayName);
+        var props = new
+        {
+            kind = "acceptance",
+            corpusId = corpus.Id,
+            label = $"Acceptance tests · {assembly.Name}",
+            agent = Acceptance.AcceptanceService.Agent,
+            state = "RUNNING",
+            startedAt = DateTimeOffset.UtcNow,
+            links = new[] { new { label = "Assembly", href = $"/api/v1/assemblies/{assembly.Id}" } },
+        };
+        return new ToolResult(true,
+            new { runId, assemblyId = assembly.Id, name = assembly.Name, requirements, status = "started" },
+            $"running the acceptance tests of {assembly.Name}",
+            new[] { ToolResult.Artifact("runProgress", runId.ToString(), props) },
+            runId);
+    }
+
     private static async Task<ToolResult> GetAssemblyAsync(JsonElement input, ToolContext ctx)
     {
         Persistence.Entities.ModuleAssembly? a = null;
@@ -126,7 +235,7 @@ public sealed partial class CopilotToolRegistry
                     .OrderByDescending(x => x.CreatedAt).FirstOrDefaultAsync(ctx.Ct);
         }
         if (a is null) return ToolResult.Failure("assembly.not_found", "No assembled application yet — ask me to assemble a module first.");
-        return new ToolResult(true, AssemblyService.Shape(a), $"{a.Name}: {a.Summary}",
+        return new ToolResult(true, AssemblyService.ModelShape(a), $"{a.Name}: {a.Summary}",
             new[] { AssemblyArtifact(a) });
     }
 

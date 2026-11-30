@@ -22,6 +22,7 @@ const STAGE_LABEL: Record<string, string> = {
   scaffold: 'Generate code',
   compile: 'Compile',
   'test-pack': 'Test pack',
+  equivalence: 'Equivalence',
 };
 
 function isOver(state: string) {

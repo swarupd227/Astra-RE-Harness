@@ -25,6 +25,7 @@ public static class BatchSentence
                 WorkStages.Extract => $"draft {Count(n, "spec")}",
                 WorkStages.Scaffold => $"generate {Count(n, "code package")}",
                 WorkStages.Compile => $"compile {n}",
+                WorkStages.Equivalence => $"compare {Count(n, "code unit")} with {(n == 1 ? "its" : "their")} source (equivalence)",
                 _ => $"run {Count(n, "test pack")}",
             };
             (kind == WorkStages.Extract ? before : after).Add(phrase);

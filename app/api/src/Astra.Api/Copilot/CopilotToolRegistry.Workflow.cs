@@ -29,7 +29,7 @@ public sealed partial class CopilotToolRegistry
         {
             Name = "get_workflow",
             Agent = "programme",
-            Description = "The project's guided workflow: phases 0–7 (Intake, Understand, Assess & decide, Plan, then per wave Specify, Build, Verify, then Close), each phase's state (not_started, in_progress, done, blocked), its gate as plain text with met/unmet and the numbers behind it, whether the project was run outside the workflow (and why), the recorded decision, overrides and deferred code units, and the ONE next action as a sentence plus the tool it maps to. Use for 'what's next for this project', 'show the workflow', 'which phase are we in', 'what's blocking us'. Suggest the next action's sentence as the chip.",
+            Description = "The project's guided workflow: phases 0–7 (Intake, Understand, Assess & decide, Plan, then per wave Specify, Build, Verify, then Close), each phase's state (not_started, in_progress, done, blocked), its gate as plain text with met/unmet and the numbers behind it (for Verify also the current wave's acceptance results from requirements and its equivalence coverage), whether the project was run outside the workflow (and why), the recorded decision, overrides and deferred code units, and the ONE next action as a sentence plus the tool it maps to. Use for 'what's next for this project', 'show the workflow', 'which phase are we in', 'what's blocking us'. Suggest the next action's sentence as the chip.",
             InputSchema = Obj(("corpusId", Str("Programme id or name. Optional in a programme thread."))),
             Execute = GetWorkflowAsync,
         });
@@ -382,6 +382,7 @@ public sealed partial class CopilotToolRegistry
         outOfScope = wf.OutOfScopeCount,
         wave = wf.Wave is { } w ? new { w.Number, of = w.Of, w.Status, w.EquivalenceUnreviewed, w.EquivalenceMustFix, w.EquivalenceAccepted, w.UnreviewedUnits, w.MustFixUnits, w.Unlock } : null,
         contextCoverage = wf.ContextCoverage,
+        verification = wf.Verification,
         phases = wf.Phases.Select(p => new
         {
             p.Number,

@@ -360,6 +360,9 @@ builder.Services.AddScoped<Astra.Api.Validation.Quality.QualityDecisionService>(
 builder.Services.AddSingleton<Astra.Api.Validation.Quality.QualityReviewer>();
 builder.Services.AddSingleton<Astra.Api.Validation.PhpEquivalence.EquivalenceSeedWriter>();
 builder.Services.AddSingleton<Astra.Api.Copilot.AutoFixService>();
+// W5: acceptance tests from the requirements pack, run as part of assembling a java-spring application.
+builder.Services.AddSingleton<Astra.Api.Acceptance.AcceptanceWriter>();
+builder.Services.AddSingleton<Astra.Api.Acceptance.AcceptanceService>();
 builder.Services.AddSingleton<Astra.Api.Assembly.AssemblyService>();
 builder.Services.AddSingleton<Astra.Api.Assembly.AssemblyEquivalenceService>();
 // Guided project workflow (W1): derived per project from existing data; the guard only logs refusals so far.
@@ -677,6 +680,8 @@ using (var scope = app.Services.CreateScope())
                 completed_at       timestamptz    NULL
             );
             CREATE INDEX IF NOT EXISTS ix_assemblies_corpus_created ON assemblies (corpus_id, created_at);
+            -- W5: acceptance tests from the requirements pack, requirement by requirement.
+            ALTER TABLE assemblies ADD COLUMN IF NOT EXISTS acceptance_json jsonb NULL;
             """);
         // Quality triage — a person's decision on a quality finding (accepted risk / false positive, with a reason;
         // revoked, never deleted) and the triage agent's plain-language reading of a run's findings.

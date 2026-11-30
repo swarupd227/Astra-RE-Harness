@@ -55,7 +55,10 @@ public static class WorkRunText
         var signed = stages.FirstOrDefault(s => WorkStages.IsHuman(s.Stage));
         if (signed is { Total: > 0, Succeeded: > 0 }) parts.Add($"{signed.Succeeded} of {signed.Total} signed");
         if (waitingForSignoff > 0) parts.Add($"{waitingForSignoff} waiting for sign-off");
-        var skipped = stages.Sum(s => s.Skipped);
+        var skipped = stages.Where(s => s.Stage != WorkStages.Equivalence).Sum(s => s.Skipped);
+        // An equivalence check that skips is not a step held back by a failure: it found nothing it can compare fairly.
+        var notComparable = stages.Where(s => s.Stage == WorkStages.Equivalence).Sum(s => s.Skipped);
+        if (notComparable > 0) parts.Add($"{notComparable} could not be compared");
         if (failed > 0) parts.Add($"{failed} failed" + (skipped > 0 ? $" ({skipped} later steps skipped)" : ""));
         parts.Add($"cost ${costUsd:0.00}");
         return string.Join(", ", parts);

@@ -2695,6 +2695,8 @@ export type ModuleAssembly = {
   completedAt: string | null;
   downloadUrl: string | null;
   report: Record<string, unknown> | null;
+  /** Acceptance tests from the requirements pack (java-spring): status, counts and each requirement's result. */
+  acceptance?: ({ status: string; summary: string } & Record<string, unknown>) | null;
 };
 
 export type StartAssemblyBody = {
@@ -2704,6 +2706,8 @@ export type StartAssemblyBody = {
   targetStack?: string;
   requireTests?: boolean;
   name?: string;
+  /** java-spring: also write (model calls) and run the acceptance tests from the requirements pack (default false). */
+  acceptanceTests?: boolean;
 };
 
 export const assemblyApi = {

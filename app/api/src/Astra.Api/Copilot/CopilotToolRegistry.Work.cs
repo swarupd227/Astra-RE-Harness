@@ -125,6 +125,22 @@ public sealed partial class CopilotToolRegistry
         });
         _tools.Add(new CopilotTool
         {
+            Name = "verify_wave",
+            Agent = "validation",
+            Mutating = true,
+            AllowedPersonas = Builders,
+            Description = "Verify a wave: run the equivalence check for every code unit of the wave that has one (PHP → Java, workbook VBA → React + Python) and has not been compared on its latest code, as one bounded background run, a few at a time, narrated into the thread; rerun=true compares them all again (a newer failing run needs a new review). Units without such a check are counted as not applicable. Omit wave for the guided workflow's current wave. Use for 'verify the wave', 'verify wave 2', 'run equivalence for the wave'. For ONE code unit use run_gate with gate=equivalence. Engineer only.",
+            InputSchema = Obj(
+                ("corpusId", Str("Programme id or name. Optional in a programme thread.")),
+                ("wave", Int("Wave number of the approved plan. Optional: the current wave.")),
+                ("rerun", Bool("True to compare again units that already have a run on their latest code. Default false.")),
+                ("budgetUsd", Str("Optional cost ceiling in USD.")),
+                ("maxParallel", Int("Optional ceiling on checks running at once."))),
+            Describe = (input, ctx) => DescribeBatchAsync(input, ctx, BuildVerifyRequestAsync),
+            Execute = (input, ctx) => StartBatchAsync(input, ctx, BuildVerifyRequestAsync),
+        });
+        _tools.Add(new CopilotTool
+        {
             Name = "control_work_run",
             Agent = "programme",
             Mutating = true,
@@ -286,6 +302,41 @@ public sealed partial class CopilotToolRegistry
         return (new WorkRunRequest("wave", corpus.Id, selection!.Routines, stages, label,
             Read(input, "targetStack"), ReadMoney(input, "budgetUsd"), ReadCaps(input), ctx.ConversationId,
             selection.Waves.Count == 1 ? selection.Waves[0].Id : null, Notes: selection.Notes), null);
+    }
+
+    /// <summary>W5: the wave's code units whose equivalence check applies and has not measured their latest code.</summary>
+    private static async Task<(WorkRunRequest?, ToolResult?)> BuildVerifyRequestAsync(JsonElement input, ToolContext ctx)
+    {
+        var corpus = await ResolveCorpusAsync(input, ctx);
+        if (corpus is null) return (null, NoCorpus(input));
+        var snapshot = await ctx.Services.GetRequiredService<Astra.Api.Workflow.ProjectWorkflowService>().LoadSnapshotAsync(ctx.Db, corpus.Id, ctx.Ct);
+        if (snapshot is null) return (null, NoCorpus(input));
+        var workflow = Astra.Api.Workflow.ProjectWorkflowDeriver.Derive(snapshot);
+        var plan = Astra.Api.Workflow.ProjectWorkflowDeriver.EffectivePlan(snapshot) is { Approved: true } p ? p : null;
+        var number = ReadInt(input, "wave") ?? (plan is null ? null : workflow.Scope.WaveNumber);
+        Astra.Api.Workflow.WorkflowWave? wave = null;
+        if (number is { } n)
+        {
+            wave = plan?.Waves.FirstOrDefault(w => w.Number == n);
+            if (wave is null)
+                return (null, ToolResult.Failure("wave.not_found", plan is null
+                    ? $"{corpus.Name} has no approved migration plan, so it has no waves. Say \"Verify the code units\" to compare every code unit with code."
+                    : $"The approved plan has {plan.Waves.Count} wave(s); there is no wave {n}."));
+        }
+        var byId = snapshot.Units.GroupBy(u => u.Id).ToDictionary(g => g.Key, g => g.First());
+        var units = wave?.UnitIds ?? snapshot.Units.Where(u => u.HasCode).Select(u => u.Id).ToList();
+        var selection = Astra.Api.Workflow.WaveVerification.Select(units, byId, ReadBool(input, "rerun"));
+        var what = wave is null ? "the code units" : $"wave {wave.Number}";
+        if (selection.Run.Count == 0)
+            return (null, ToolResult.Failure("verify.nothing_to_run",
+                selection.Applicable == 0
+                    ? $"Nothing to compare in {what} of {corpus.Name}: no code unit there has both generated code and an equivalence check ({selection.NotApplicable} with no check for their language and target, {selection.WithoutCode} without code)."
+                    : $"Nothing left to compare in {what} of {corpus.Name}: all {selection.Applicable} code unit(s) with a check have a run on their latest code. Say \"Verify the wave again\" to re-run them.",
+                selection));
+        var label = wave is null ? $"Verify · {corpus.Name}" : $"Verify wave {wave.Number} · {corpus.Name}";
+        return (new WorkRunRequest("verify", corpus.Id, selection.Run.Select(id => (id, wave?.Number ?? 0)).ToList(),
+            new[] { WorkStages.Equivalence }, label, null, ReadMoney(input, "budgetUsd"), ReadCaps(input), ctx.ConversationId,
+            wave?.Id, Notes: new[] { selection.Describe() }), null);
     }
 
     private static Task<(WorkRunRequest?, ToolResult?)> BuildExtractRequestAsync(JsonElement input, ToolContext ctx) =>

@@ -129,6 +129,59 @@ function WaveLine({ workflow }: { workflow: Props }) {
   );
 }
 
+/**
+ * What Verify has measured in the current wave (W5): the acceptance tests from the requirements on its assembly, and how
+ * many code units with an equivalence check have been compared with their source.
+ */
+function VerificationLine({ workflow }: { workflow: Props }) {
+  const current = num(workflow.currentPhase);
+  if (!workflow.verification || current < 4) return null;
+  const v = obj(workflow.verification);
+  const a = obj(v.acceptance);
+  const e = obj(v.equivalence);
+  const applicable = num(e.applicable);
+  const notMeasured = num(e.notMeasured);
+  const names = arr(e.notMeasuredUnits).map((n) => String(n));
+  const acceptanceTone = !bool(a.gating) ? 'text-ink-tertiary' : bool(a.met) ? 'text-status-ok' : 'text-status-warn';
+  return (
+    <div className="space-y-0.5 text-micro text-ink-secondary" data-testid="project-workflow-verification">
+      <p
+        data-testid="project-workflow-acceptance"
+        data-state={str(a.state)}
+        data-met={bool(a.met) ? 'true' : 'false'}
+        data-covered={num(a.covered)}
+        data-passed={num(a.passed)}
+        data-not-covered={num(a.notCovered)}
+      >
+        <span className="font-medium text-ink-primary">Acceptance ({str(v.scope)}):</span> <span className={acceptanceTone}>{str(a.detail)}</span>
+      </p>
+      <p
+        data-testid="project-workflow-equivalence-measured"
+        data-applicable={applicable}
+        data-measured={num(e.measured)}
+        data-not-measured={notMeasured}
+      >
+        <span className="font-medium text-ink-primary">Equivalence ({str(v.scope)}):</span>{' '}
+        {applicable === 0 ? (
+          <span className="text-ink-tertiary">not measured — no code unit here has an equivalence check</span>
+        ) : (
+          <>
+            <span className={notMeasured > 0 ? 'text-status-warn' : 'text-status-ok'}>
+              {num(e.measured)} of {applicable} compared{notMeasured > 0 ? `, ${notMeasured} not measured` : ''}
+            </span>
+            {names.length > 0 && <span className="font-mono text-ink-tertiary"> ({names.slice(0, 5).join(', ')}{notMeasured > 5 ? ', …' : ''})</span>}
+            <span className="text-ink-tertiary">
+              {' · '}
+              {num(e.same)} same · {num(e.accepted) + num(e.mustFix) + num(e.unreviewed)} differ · {num(e.skipped)} could not be compared
+              {num(e.notApplicable) > 0 ? ` · ${num(e.notApplicable)} without a check` : ''}
+            </span>
+          </>
+        )}
+      </p>
+    </div>
+  );
+}
+
 /** The Admin's standing overrides that are active now (W3). */
 function ActiveGrants({ workflow }: { workflow: Props }) {
   const grants = arr(workflow.activeGrants).map(obj);
@@ -240,6 +293,8 @@ export function WorkflowView({
 
       <WaveLine workflow={workflow} />
 
+      <VerificationLine workflow={workflow} />
+
       <WorkflowRecords workflow={workflow} />
 
       <ActiveGrants workflow={workflow} />
@@ -297,6 +352,7 @@ export function WorkflowView({
                   <span>
                     {num(w.signed)} of {num(w.units)} signed · {num(w.passing)} passing
                     {num(w.equivalenceUnreviewed) > 0 ? ` · ${num(w.equivalenceUnreviewed)} equivalence not reviewed` : ''}
+                    {num(w.equivalenceNotMeasured) > 0 ? ` · ${num(w.equivalenceNotMeasured)} equivalence not measured` : ''}
                     {num(w.outOfScope) > 0 ? ` · ${num(w.outOfScope)} outside the scope` : ''}
                   </span>
                   {bool(w.verified) ? (

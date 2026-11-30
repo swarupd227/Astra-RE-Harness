@@ -63,6 +63,7 @@ public sealed class WorkStepExecutor
             WorkStages.Extract => await ExtractAsync(scope.ServiceProvider, db, item, routine, ct),
             WorkStages.Scaffold => await ScaffoldAsync(scope.ServiceProvider, db, run, item, routine, ct),
             WorkStages.Compile or WorkStages.TestPack => await GateAsync(scope.ServiceProvider, db, run, item, routine, actor, ct),
+            WorkStages.Equivalence => await EquivalenceAsync(scope.ServiceProvider, db, item, routine, actor, ct),
             _ => StepOutcome.Fail($"No worker runs '{item.Kind}' steps."),
         };
     }
@@ -254,6 +255,54 @@ public sealed class WorkStepExecutor
             _ => StepOutcome.Fail($"{stage} gate {result.Status}: {result.Summary}", retryable: false, payload),
         };
     }
+
+    // ── equivalence (W5) ─────────────────────────────────────────────────
+
+    /// <summary>
+    /// The equivalence gate on the unit's latest code of its latest spec — the package the workflow's Verify gate reads.
+    /// A difference is a failed step (a person reviews it); "cannot be compared" is skipped with the run's reason.
+    /// </summary>
+    private static async Task<StepOutcome> EquivalenceAsync(IServiceProvider services, AppDbContext db, WorkItem item, Subroutine routine, DevPersonaContext actor, CancellationToken ct)
+    {
+        var specId = await db.Specs.AsNoTracking().Where(s => s.SubroutineId == routine.Id)
+            .OrderByDescending(s => s.UpdatedAt).Select(s => (Guid?)s.Id).FirstOrDefaultAsync(ct);
+        var scaffoldId = specId is null ? null : await db.Scaffolds.AsNoTracking().Where(s => s.SpecId == specId)
+            .OrderByDescending(s => s.GeneratedAt).Select(s => (Guid?)s.Id).FirstOrDefaultAsync(ct);
+        if (scaffoldId is not { } scaffold) return StepOutcome.Fail("No generated code to compare — generate it first.");
+
+        // Already compared for this item (the process died after saving the run).
+        var done = await db.ValidationRuns.AsNoTracking()
+            .Where(v => v.ScaffoldId == scaffold && v.Stage == "EQUIVALENCE" && v.StartedAt >= item.CreatedAt
+                        && (v.Status == "PASSED" || v.Status == "FAILED" || v.Status == "SKIPPED"))
+            .OrderByDescending(v => v.StartedAt).FirstOrDefaultAsync(ct);
+        ValidationRun result;
+        if (done is not null) result = done;
+        else
+        {
+            if (item.Attempts > 1)
+                await CloseRunningGatesAsync(db, scaffold, "EQUIVALENCE", item.CreatedAt, "Interrupted by an API restart.");
+            try
+            {
+                result = await services.GetRequiredService<CrossRuntimeValidator>().RunAsync(scaffold, actor, ct);
+                ct.ThrowIfCancellationRequested();
+            }
+            catch when (ct.IsCancellationRequested)
+            {
+                await CloseRunningGatesAsync(db, scaffold, "EQUIVALENCE", item.CreatedAt, "Stopped before it finished.");
+                throw;
+            }
+        }
+        return EquivalenceOutcome(result.Status, result.Summary, new { scaffoldId = scaffold, validationRunId = result.Id, status = result.Status, summary = result.Summary });
+    }
+
+    /// <summary>What an equivalence verdict means for its work item (pure).</summary>
+    public static StepOutcome EquivalenceOutcome(string status, string summary, object? payload = null) => status switch
+    {
+        "PASSED" => StepOutcome.Ok(payload),
+        "SKIPPED" => new StepOutcome(StepVerdict.Skipped, $"Could not be compared: {summary}", payload),
+        "ERRORED" => StepOutcome.Fail($"Equivalence ERRORED: {summary}", retryable: true, payload),
+        _ => StepOutcome.Fail($"Differs from the source: {summary}", retryable: false, payload),
+    };
 
     /// <summary>Gate rows left RUNNING by an interrupted step would show as in flight forever.</summary>
     private static async Task CloseRunningGatesAsync(AppDbContext db, Guid scaffoldId, string stage, DateTimeOffset since, string why)

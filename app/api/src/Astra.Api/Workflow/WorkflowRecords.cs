@@ -95,6 +95,61 @@ public static class WorkflowGrants
     public static WorkflowGrant ToGrant(WorkflowOverrideGrant g) => new(g.Id, g.Action, g.Reason, g.GrantedBy, g.GrantedAt, g.ExpiresAt);
 }
 
+/// <summary>
+/// W5: which code units have an equivalence check that runs their generated package against the source — PHP converted
+/// to a Java package (<c>PhpEquivalenceRunner</c>), and VBA inside a workbook converted to React + Python
+/// (<c>WorkbookEquivalenceRunner</c>). The other languages' runs are smoke checks that do not exercise the package, so
+/// the Verify gate does not require them. Pure.
+/// </summary>
+public static class EquivalenceApplicability
+{
+    public static bool Applies(string? sourceLanguage, string? targetStack, string? sourcePath)
+    {
+        var language = (sourceLanguage ?? "").Trim().ToLowerInvariant();
+        var target = (targetStack ?? "").Trim().ToLowerInvariant();
+        return language switch
+        {
+            "php" => target is "java-spring" or "angular-java",
+            "vb6" => target == Validation.CompileValidator.ReactPythonStack
+                     && sourcePath is not null && Office.OfficeHostContext.SplitPath(sourcePath) is not null,
+            _ => false,
+        };
+    }
+}
+
+/// <summary>
+/// W5: which code units "verify the wave" compares: those with a check whose latest code has no run that measured
+/// anything (all of them with <c>rerun</c> — a newer failing run needs a new review, so accepted differences are not
+/// re-run unless asked).
+/// </summary>
+public sealed record VerifySelection(IReadOnlyList<Guid> Run, int Applicable, int AlreadyMeasured, int NotApplicable, int WithoutCode)
+{
+    /// <summary>"3 of 5 code units with an equivalence check …": what the Confirm card and the result say about the rest.</summary>
+    public string Describe() =>
+        $"{Run.Count} of {Applicable} code unit(s) with an equivalence check to compare"
+        + (AlreadyMeasured > 0 ? $"; {AlreadyMeasured} already compared on their latest code (say 'verify the wave again' to re-run them)" : "")
+        + (NotApplicable > 0 ? $"; {NotApplicable} with no equivalence check for their language and target" : "")
+        + (WithoutCode > 0 ? $"; {WithoutCode} without generated code" : "") + ".";
+}
+
+public static class WaveVerification
+{
+    public static VerifySelection Select(IReadOnlyList<Guid> units, IReadOnlyDictionary<Guid, WorkflowUnit> byId, bool rerun)
+    {
+        var run = new List<Guid>();
+        int applicable = 0, measured = 0, notApplicable = 0, withoutCode = 0;
+        foreach (var id in units.Distinct())
+        {
+            if (!byId.TryGetValue(id, out var u) || !u.HasCode) { withoutCode++; continue; }
+            if (!u.EquivalenceApplicable) { notApplicable++; continue; }
+            applicable++;
+            if (rerun || !ProjectWorkflowDeriver.EqMeasured(u)) run.Add(id);
+            else measured++;
+        }
+        return new VerifySelection(run, applicable, measured, notApplicable, withoutCode);
+    }
+}
+
 /// <summary>An equivalence review: accepted deviation or must fix (W3). Pure rules.</summary>
 public static class EquivalenceReviewRules
 {

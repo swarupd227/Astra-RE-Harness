@@ -86,6 +86,8 @@ public sealed class WorkNarration
             var first = s.Failures[0];
             text += $" First failure — `{first.Name}` at {first.Kind}: {first.Error}";
         }
+        if (s.Kind == "verify" && s.FailedCount > 0)
+            text += " A difference counts as a failed step: an SME or Admin accepts it as a deviation or marks it must fix; an errored check can be retried.";
         return text;
     }
 

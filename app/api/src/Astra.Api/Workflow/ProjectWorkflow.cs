@@ -9,6 +9,8 @@ namespace Astra.Api.Workflow;
 /// <param name="Compile">Latest COMPILE result of the unit's latest generated package (PASSED, FAILED …), null = not run.</param>
 /// <param name="EquivalenceReview">W3: the review recorded for the unit's latest EQUIVALENCE run — <c>accepted</c> (an
 /// accepted deviation) or <c>must_fix</c>; null = not reviewed (or the run reviewed is no longer the latest).</param>
+/// <param name="EquivalenceApplicable">W5: an equivalence check compares this unit's generated package with its source
+/// (<see cref="EquivalenceApplicability"/>), so the Verify gate expects it to have run.</param>
 public sealed record WorkflowUnit(
     Guid Id,
     string Name,
@@ -19,7 +21,8 @@ public sealed record WorkflowUnit(
     string? Equivalence = null,
     string? EquivalenceReview = null,
     UnitContextUse? SpecContext = null,
-    UnitContextUse? BuildContext = null);
+    UnitContextUse? BuildContext = null,
+    bool EquivalenceApplicable = false);
 
 /// <summary>
 /// W4: what project context the unit's latest spec was drafted with / its latest package was generated with — read from
@@ -60,7 +63,33 @@ public sealed record WorkflowAssembly(
     int TestsTotal,
     int TestsFailed,
     int UnitCount,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    string TargetStack = "java-spring",
+    WorkflowAssemblyAcceptance? Acceptance = null);
+
+/// <summary>W5: the acceptance run recorded on an assembly — its status and per-requirement counts.</summary>
+public sealed record WorkflowAssemblyAcceptance(
+    string Status, int Requirements, int Covered, int Passed, int Failed, int NotCompiled, int NotRun, int NotGenerated, int NotCovered,
+    string? Summary = null);
+
+/// <summary>
+/// W5: equivalence over the units in scope. <see cref="Applicable"/> units have a check that compares their package with
+/// the source; <see cref="Measured"/> of them have a run (same, different or "cannot compare"; an errored run measures
+/// nothing). The verdict counts include any other unit with a run.
+/// </summary>
+public sealed record WorkflowEquivalenceSummary(
+    int Applicable, int Measured, int NotMeasured, int Same, int Accepted, int MustFix, int Unreviewed, int Skipped, int NotApplicable,
+    IReadOnlyList<string> NotMeasuredUnits);
+
+/// <summary>W5: acceptance tests from requirements on the assembly the Verify gate reads.</summary>
+/// <param name="State">no_requirements | unsupported_stack | not_measured | running | not_covered | measured.</param>
+/// <param name="Gating">Whether the Verify gate waits for it.</param>
+public sealed record WorkflowAcceptanceSummary(
+    string State, bool Gating, bool Met, int Requirements, int Covered, int Passed, int Failed, int NotCompiled, int NotRun,
+    int NotGenerated, int NotCovered, double Percent, Guid? AssemblyId, string Detail);
+
+/// <summary>W5: what the Verify gate of the current scope (wave) has measured.</summary>
+public sealed record WorkflowVerification(string Scope, WorkflowEquivalenceSummary Equivalence, WorkflowAcceptanceSummary Acceptance);
 
 /// <summary>
 /// Everything the workflow is derived from, read in one go by <see cref="ProjectWorkflowService"/>. Nothing here is
@@ -89,6 +118,8 @@ public sealed record WorkflowSnapshot
     public WorkflowPlan? Plan { get; init; }
     public IReadOnlyList<WorkflowUnit> Units { get; init; } = Array.Empty<WorkflowUnit>();
     public IReadOnlyList<WorkflowAssembly> Assemblies { get; init; } = Array.Empty<WorkflowAssembly>();
+    /// <summary>W5: functional requirements and process flows in the project's requirements pack (rejected and superseded ones left out).</summary>
+    public int RequirementCount { get; init; }
     /// <summary>Pass threshold for a wave's build and its assembled tests, from the project settings (default 90).</summary>
     public int ThresholdPercent { get; init; } = WorkflowSettings.DefaultPassThresholdPercent;
     /// <summary><c>Workflow:Enforce</c>, the global kill switch: false = nothing is enforced anywhere.</summary>
@@ -202,7 +233,8 @@ public sealed record WorkflowPhase(
 /// <param name="EquivalenceUnreviewed">Units whose latest equivalence run failed and that nobody has reviewed.</param>
 public sealed record WorkflowWaveStatus(
     int Number, string Name, int Units, int Specced, int Signed, int Passing, bool Verified,
-    bool Unlocked = false, int OutOfScope = 0, int EquivalenceUnreviewed = 0, int EquivalenceMustFix = 0, int EquivalenceAccepted = 0);
+    bool Unlocked = false, int OutOfScope = 0, int EquivalenceUnreviewed = 0, int EquivalenceMustFix = 0, int EquivalenceAccepted = 0,
+    int EquivalenceNotMeasured = 0);
 
 /// <summary>
 /// W3: the current wave at a glance — its number of the plan's waves, its equivalence review counts (with the first
@@ -250,7 +282,8 @@ public sealed record ProjectWorkflow(
     IReadOnlyList<WorkflowGrant>? ActiveGrants = null,
     int OutOfScopeCount = 0,
     WorkflowWaveProgress? Wave = null,
-    WorkflowContextCoverage? ContextCoverage = null);
+    WorkflowContextCoverage? ContextCoverage = null,
+    WorkflowVerification? Verification = null);
 
 /// <summary>Project setting: <c>{"workflow": {"passThresholdPercent": 90, "enforce": true}}</c>.</summary>
 public sealed record WorkflowSettings
@@ -411,7 +444,9 @@ public static class ProjectWorkflowDeriver
             s.CorpusId, s.CorpusName, current, cur.Key, cur.Title, cur.State, cur.Gate.Text, scope,
             reasons.Count > 0, reasons, threshold, s.Enforce, result, waveStatuses, next, summary,
             s.Decision, s.OverrideCount, s.Deferred.Count, s.EnforceGlobal, s.EnforceProject,
-            s.Grants, OutOfScopeCount(s), WaveProgress(currentWave, approved, waveStatuses, unitsById, result), coverage);
+            s.Grants, OutOfScopeCount(s), WaveProgress(currentWave, approved, waveStatuses, unitsById, result), coverage,
+            scope.Kind == "none" ? null : new WorkflowVerification(scope.Label, EquivalenceOf(scopeUnits, unitsById),
+                AcceptanceOf(s, RelevantAssembly(s, scope), threshold, ScopeWord(scope))));
     }
 
     // ── W4: context coverage (reported, never gating) ───────────────────
@@ -703,25 +738,92 @@ public static class ProjectWorkflowDeriver
         return (new WorkflowGate($"At least {threshold}% of {scope.Label} passes compile and the test pack.", met, checks), built > 0, action);
     }
 
-    private static (WorkflowGate, bool, WorkflowNextAction?) VerifyPhase(
-        WorkflowSnapshot s, WorkflowScope scope, IReadOnlyList<Guid> units, IReadOnlyDictionary<Guid, WorkflowUnit> byId, int threshold)
+    // ── W5: what Verify measures (one rule for the phase gate and for a wave's verification) ──
+
+    public const string AcceptanceLabelPrefix = "Acceptance tests pass for at least";
+    public const string EquivalenceMeasuredLabel = "Equivalence measured for every code unit that has a check";
+    public const string EquivalenceReviewedLabel = "Equivalence differences reviewed";
+
+    /// <summary>The latest equivalence run compared the unit, or established that it cannot be compared.</summary>
+    public static bool EqMeasured(WorkflowUnit u) => u.Equivalence is "PASSED" or "FAILED" or "SKIPPED";
+
+    /// <summary>An applicable unit with code whose latest package has no equivalence run that measured anything.</summary>
+    public static bool EqNotMeasured(WorkflowUnit u) => u.HasCode && u.EquivalenceApplicable && !EqMeasured(u);
+
+    public static WorkflowEquivalenceSummary EquivalenceOf(IReadOnlyList<Guid> units, IReadOnlyDictionary<Guid, WorkflowUnit> byId)
     {
-        var assembly = RelevantAssembly(s, scope);
+        var list = units.Distinct().Where(byId.ContainsKey).Select(id => byId[id]).ToList();
+        var applicable = list.Where(u => u.HasCode && u.EquivalenceApplicable).ToList();
+        var missing = applicable.Where(u => !EqMeasured(u)).Select(u => u.Name).ToList();
+        return new WorkflowEquivalenceSummary(
+            applicable.Count, applicable.Count - missing.Count, missing.Count,
+            list.Count(u => u.Equivalence == "PASSED"), list.Count(EqAccepted), list.Count(EqMustFix), list.Count(EqUnreviewed),
+            list.Count(u => u.Equivalence == "SKIPPED"), list.Count(u => u.HasCode && !u.EquivalenceApplicable),
+            missing.Take(10).ToList());
+    }
+
+    /// <summary>
+    /// The acceptance tests as the Verify gate reads them: the share of the requirements the assembly covers whose tests
+    /// pass. A requirement no code unit covers is reported and does not block; a project without requirements, or a stack
+    /// the tests do not cover yet, is "not measured" and does not block; otherwise a missing run blocks.
+    /// </summary>
+    public static WorkflowAcceptanceSummary AcceptanceOf(WorkflowSnapshot s, WorkflowAssembly? assembly, int threshold, string scopeWord)
+    {
+        var a = assembly?.Acceptance;
+        WorkflowAcceptanceSummary Of(string state, bool gating, bool met, string detail) =>
+            new(state, gating, met, a?.Requirements ?? s.RequirementCount, a?.Covered ?? 0, a?.Passed ?? 0, a?.Failed ?? 0, a?.NotCompiled ?? 0,
+                a?.NotRun ?? 0, a?.NotGenerated ?? 0, a?.NotCovered ?? 0, a is { Covered: > 0 } ? Percent(a.Passed, a.Covered) : 0, assembly?.Id, detail);
+
+        if (s.RequirementCount == 0)
+            return Of("no_requirements", false, false, "not measured — the project has no requirements pack (functional requirements or process flows)");
+        var stack = assembly?.TargetStack ?? s.Decision?.TargetStack ?? s.TargetStack ?? s.DefaultTarget ?? Acceptance.AcceptanceService.Stack;
+        if (!string.Equals(stack, Acceptance.AcceptanceService.Stack, StringComparison.OrdinalIgnoreCase))
+            return Of("unsupported_stack", false, false, $"not measured — acceptance tests cover java-spring applications so far (this one is {stack})");
+        if (assembly is null) return Of("not_measured", true, false, $"no assembly {scopeWord} yet");
+        if (a is null) return Of("not_measured", true, false, "not measured — the acceptance tests have not run on this assembly");
+        if (a.Status == Acceptance.AcceptanceStatus.Running) return Of("running", true, false, "the acceptance tests are running");
+        if (a.Status == Acceptance.AcceptanceStatus.Errored)
+            return Of("not_measured", true, false, $"not measured — {LowerFirst(a.Summary ?? "the acceptance tests could not run")}");
+        if (a.Status == Acceptance.AcceptanceStatus.NoRequirements)
+            return Of("not_measured", true, false, "not measured — they ran before the project had requirements; run them again");
+        var notCovered = a.NotCovered > 0 ? $" · {N(a.NotCovered)} not covered (reported, not blocking)" : "";
+        if (a.Covered == 0)
+            return Of("not_covered", true, true, $"no requirement is covered by these code units{notCovered}");
+        var rate = Percent(a.Passed, a.Covered);
+        var detail = $"{N(a.Passed)} of {Count(a.Covered, "covered requirement")} pass ({FormatPercent(rate)})"
+            + (a.Failed > 0 ? $" · {N(a.Failed)} failed" : "")
+            + (a.NotCompiled > 0 ? $" · {N(a.NotCompiled)} did not compile" : "")
+            + (a.NotRun > 0 ? $" · {N(a.NotRun)} did not run" : "")
+            + (a.NotGenerated > 0 ? $" · {N(a.NotGenerated)} without a test" : "")
+            + notCovered;
+        return Of("measured", true, rate >= threshold, detail);
+    }
+
+    private static string ScopeWord(WorkflowScope scope) => scope.Kind == "wave" ? $"for {scope.Label}" : "for the project";
+
+    /// <summary>
+    /// The Verify checks over a set of units and their assembly: it builds, its tests pass together, the acceptance tests
+    /// pass, equivalence ran for every unit that has a check, and no difference is unreviewed or "must fix".
+    /// </summary>
+    private static List<GateCheck> VerifyChecks(WorkflowSnapshot s, WorkflowAssembly? assembly, IReadOnlyList<Guid> units,
+        IReadOnlyDictionary<Guid, WorkflowUnit> byId, int threshold, string scopeWord)
+    {
         var compiles = assembly?.Compile == "PASSED";
         var testRate = assembly is { TestsTotal: > 0 } a ? Percent(a.TestsTotal - a.TestsFailed, a.TestsTotal) : 0;
         var testsOk = compiles && assembly!.TestsTotal > 0 && testRate >= threshold;
-        var eqPassed = units.Count(id => byId.TryGetValue(id, out var u) && u.Equivalence == "PASSED");
-        var eqDiffer = units.Where(id => byId.TryGetValue(id, out var u) && u.Equivalence is "FAILED").Select(id => byId[id]).ToList();
-        var eqFailed = eqDiffer.Count;
-        var eqUnreviewed = eqDiffer.Where(EqUnreviewed).ToList();
-        var eqMustFix = eqDiffer.Where(EqMustFix).ToList();
-        var eqAccepted = eqDiffer.Count(EqAccepted);
-        var eqOk = eqUnreviewed.Count == 0 && eqMustFix.Count == 0;
-        var eqSkipped = units.Count(id => byId.TryGetValue(id, out var u) && u.Equivalence is "SKIPPED");
-        var eqNotRun = units.Count(id => byId.TryGetValue(id, out var u) && u.HasCode && u.Equivalence is null);
-        var eqRan = eqPassed + eqFailed + eqSkipped;
-        var scopeWord = scope.Kind == "wave" ? $"for {scope.Label}" : "for the project";
-        var checks = new List<GateCheck>
+        var acceptance = AcceptanceOf(s, assembly, threshold, scopeWord);
+        var eq = EquivalenceOf(units, byId);
+        var eqRan = eq.Same + eq.Accepted + eq.MustFix + eq.Unreviewed + eq.Skipped;
+        var notRun = units.Count(id => byId.TryGetValue(id, out var u) && u.HasCode && u.Equivalence is null);
+        var without = eq.NotApplicable > 0 ? $" · {Count(eq.NotApplicable, "code unit")} {Has(eq.NotApplicable)} no equivalence check for the language and target (not blocking)" : "";
+        var measured = eq.Applicable == 0
+            ? new GateCheck(EquivalenceMeasuredLabel, false,
+                "not measured — no code unit here has an equivalence check for its language and target", Required: false)
+            : new GateCheck(EquivalenceMeasuredLabel, eq.NotMeasured == 0,
+                eq.NotMeasured == 0
+                    ? $"{N(eq.Measured)} of {Count(eq.Applicable, "code unit")} with a check {(eq.Measured == 1 ? "has" : "have")} a run{(eq.Skipped > 0 ? $" ({N(eq.Skipped)} could not be compared; each run says why)" : "")}{without}"
+                    : $"not measured — {N(eq.NotMeasured)} of {Count(eq.Applicable, "code unit")} with a check {(eq.NotMeasured == 1 ? "has" : "have")} no equivalence run on {(eq.NotMeasured == 1 ? "its" : "their")} latest code ({string.Join(", ", eq.NotMeasuredUnits.Take(5).Select(n => $"`{n}`"))}{(eq.NotMeasured > 5 ? $" +{eq.NotMeasured - 5}" : "")}){without}");
+        return new List<GateCheck>
         {
             new("Assembled application builds", compiles,
                 assembly is null ? $"no assembly {scopeWord} yet" : $"{assembly.State.ToLowerInvariant()} — {Count(assembly.UnitCount, "code unit")}, build {(assembly.Compile ?? "not run").ToLowerInvariant()}"),
@@ -729,12 +831,31 @@ public static class ProjectWorkflowDeriver
                 assembly is null ? $"no assembly {scopeWord} yet"
                 : assembly.TestsTotal == 0 ? "no tests ran together"
                 : $"{N(assembly.TestsTotal - assembly.TestsFailed)} of {N(assembly.TestsTotal)} pass ({FormatPercent(testRate)})"),
-            new("Equivalence differences reviewed", eqOk,
+            new($"{AcceptanceLabelPrefix} {threshold}% of covered requirements", acceptance.Met, acceptance.Detail, Required: acceptance.Gating),
+            measured,
+            new(EquivalenceReviewedLabel, eq.Unreviewed == 0 && eq.MustFix == 0,
                 eqRan == 0 ? "equivalence has not run (not measured)"
-                : $"{eqPassed} same · {eqAccepted} accepted deviation{(eqAccepted == 1 ? "" : "s")} · {eqMustFix.Count} must fix · {eqUnreviewed.Count} differ (not reviewed) · {eqSkipped} skipped · {eqNotRun} not run"),
+                : $"{eq.Same} same · {eq.Accepted} accepted deviation{(eq.Accepted == 1 ? "" : "s")} · {eq.MustFix} must fix · {eq.Unreviewed} differ (not reviewed) · {eq.Skipped} skipped · {notRun} not run"),
         };
-        var met = compiles && testsOk && eqOk;
+    }
+
+    private static (WorkflowGate, bool, WorkflowNextAction?) VerifyPhase(
+        WorkflowSnapshot s, WorkflowScope scope, IReadOnlyList<Guid> units, IReadOnlyDictionary<Guid, WorkflowUnit> byId, int threshold)
+    {
+        var assembly = RelevantAssembly(s, scope);
+        var compiles = assembly?.Compile == "PASSED";
+        var testRate = assembly is { TestsTotal: > 0 } a ? Percent(a.TestsTotal - a.TestsFailed, a.TestsTotal) : 0;
+        var testsOk = compiles && assembly!.TestsTotal > 0 && testRate >= threshold;
+        var scopeWord = ScopeWord(scope);
+        var acceptance = AcceptanceOf(s, assembly, threshold, scopeWord);
+        var eq = EquivalenceOf(units, byId);
+        var inScope = units.Where(byId.ContainsKey).Select(id => byId[id]).ToList();
+        var eqUnreviewed = inScope.Where(EqUnreviewed).ToList();
+        var eqMustFix = inScope.Where(EqMustFix).ToList();
+        var checks = VerifyChecks(s, assembly, units, byId, threshold, scopeWord);
+        var met = checks.All(c => c.Met || !c.Required);
         var waveNo = scope.WaveNumber;
+        var forWave = scope.Kind == "wave" ? $" for wave {waveNo}" : "";
         WorkflowNextAction? action = met ? null
             : assembly is null
                 ? scope.Kind == "wave"
@@ -743,6 +864,18 @@ public static class ProjectWorkflowDeriver
             : !testsOk
                 ? new(Verify, "How did the assembly go?", "get_assembly", new { }, null,
                     compiles ? $"The assembled tests pass at {FormatPercent(testRate)}; the threshold is {threshold}%." : "The assembled application does not build.")
+            : acceptance is { Gating: true, Met: false } && acceptance.State != "running" && (acceptance.State == "not_measured" || acceptance.NotGenerated + acceptance.NotRun > 0)
+                ? new(Verify, $"Run the acceptance tests{forWave}", "run_acceptance_tests",
+                    scope.Kind == "wave" ? new { wave = waveNo } : new { }, $"POST /api/v1/assemblies/{assembly.Id}/validate/acceptance",
+                    $"The acceptance tests from the requirements: {acceptance.Detail}.")
+            : acceptance is { Gating: true, Met: false }
+                ? new(Verify, "How did the assembly go?", "get_assembly", new { }, null,
+                    acceptance.State == "running" ? "The acceptance tests are still running."
+                    : $"The acceptance tests pass for {FormatPercent(acceptance.Percent)} of the covered requirements; the threshold is {threshold}%.")
+            : eq.NotMeasured > 0
+                ? new(Verify, scope.Kind == "wave" ? $"Verify wave {waveNo}" : "Verify the code units", "verify_wave",
+                    scope.Kind == "wave" ? new { wave = waveNo } : new { }, null,
+                    $"{eq.NotMeasured} code unit{(eq.NotMeasured == 1 ? " has" : "s have")} an equivalence check that has not run on the latest code.")
             : eqUnreviewed.Count > 0
                 ? new(Verify, "Show the flow board", "get_flow_board", new { }, null,
                     $"{eqUnreviewed.Count} code unit{(eqUnreviewed.Count == 1 ? "" : "s")} behave differently from the source and the differences are not reviewed "
@@ -753,8 +886,12 @@ public static class ProjectWorkflowDeriver
                     $"{eqMustFix.Count} code unit{(eqMustFix.Count == 1 ? " was" : "s were")} reviewed as must fix ({string.Join(", ", eqMustFix.Take(5).Select(u => $"`{u.Name}`"))}).");
         // Equivalence runs per unit beside the build gates, so only an assembly puts a project in Verify.
         var hasData = assembly is not null;
-        return (new WorkflowGate($"The assembled application {scopeWord} builds and passes at least {threshold}% of its tests, and equivalence differences are reviewed.", met, checks), hasData, action);
+        return (new WorkflowGate(VerifyGateText(scopeWord, threshold), met, checks), hasData, action);
     }
+
+    private static string VerifyGateText(string scopeWord, int threshold) =>
+        $"The assembled application {scopeWord} builds and passes at least {threshold}% of its tests; acceptance tests pass for at least {threshold}% of the requirements it covers "
+        + "(requirements no code unit covers are reported, not blocking); every code unit that has an equivalence check has been compared with the source, and equivalence differences are reviewed.";
 
     private static (WorkflowGate, bool, WorkflowNextAction?) ClosePhase(
         WorkflowSnapshot s, WorkflowScope scope, WorkflowPlan? approved, IReadOnlyList<WorkflowWaveStatus> waves)
@@ -790,9 +927,8 @@ public static class ProjectWorkflowDeriver
         var passing = building.Count(id => byId.TryGetValue(id, out var u) && Passing(u));
         if (!signed || (building.Count > 0 && Percent(passing, building.Count) < threshold)) return false;
         var a = s.Assemblies.Where(x => x.WaveId == w.Id).OrderByDescending(x => x.CreatedAt).FirstOrDefault();
-        if (a is null || a.Compile != "PASSED" || a.TestsTotal == 0 || Percent(a.TestsTotal - a.TestsFailed, a.TestsTotal) < threshold) return false;
-        // W3: a failed equivalence run counts only when nobody reviewed it, or it was reviewed as must fix.
-        return w.UnitIds.All(id => !byId.TryGetValue(id, out var u) || !(EqUnreviewed(u) || EqMustFix(u)));
+        // W5: the same checks as the Verify gate (build, tests, acceptance, equivalence measured and reviewed).
+        return VerifyChecks(s, a, w.UnitIds, byId, threshold, $"for wave {w.Number}").All(c => c.Met || !c.Required);
     }
 
     private static WorkflowWaveStatus WaveStatus(WorkflowSnapshot s, WorkflowWave w, IReadOnlyDictionary<Guid, WorkflowUnit> byId, bool verified, bool unlocked)
@@ -801,7 +937,7 @@ public static class ProjectWorkflowDeriver
         var outOfScope = s.Plan?.Waves.FirstOrDefault(x => x.Id == w.Id)?.UnitIds.Count(s.OutOfScope.Contains) ?? 0;
         return new(w.Number, w.Name, w.UnitIds.Count,
             C(u => u.SpecState is not null), C(u => u.SpecState == "SIGNED"), C(Passing), verified,
-            unlocked || verified, outOfScope, C(EqUnreviewed), C(EqMustFix), C(EqAccepted));
+            unlocked || verified, outOfScope, C(EqUnreviewed), C(EqMustFix), C(EqAccepted), C(EqNotMeasured));
     }
 
     /// <summary>The latest equivalence run differs and nobody reviewed it.</summary>

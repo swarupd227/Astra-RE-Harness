@@ -55,9 +55,11 @@ public sealed class ProjectWorkflowService
         var specIds = latestSpec.Values.Select(sp => sp.Id).ToList();
         var scaffolds = specIds.Count == 0 ? new() : await db.Scaffolds.AsNoTracking()
             .Where(sc => specIds.Contains(sc.SpecId))
-            .Select(sc => new { sc.Id, sc.SpecId, sc.GeneratedAt, sc.ContextJson }).ToListAsync(ct);
+            .Select(sc => new { sc.Id, sc.SpecId, sc.GeneratedAt, sc.ContextJson, sc.TargetPlatform }).ToListAsync(ct);
         var latestScaffold = scaffolds.GroupBy(sc => sc.SpecId).ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.GeneratedAt).First().Id);
         var scaffoldContext = scaffolds.ToDictionary(sc => sc.Id, sc => sc.ContextJson);
+        var scaffoldTarget = scaffolds.ToDictionary(sc => sc.Id, sc => sc.TargetPlatform);
+        var subById = subs.ToDictionary(s => s.Id);
         var scaffoldIds = latestScaffold.Values.ToList();
         var runs = scaffoldIds.Count == 0 ? new() : await db.ValidationRuns.AsNoTracking()
             .Where(r => scaffoldIds.Contains(r.ScaffoldId) && Stages.Contains(r.Stage))
@@ -86,7 +88,10 @@ public sealed class ProjectWorkflowService
                 Gate("COMPILE"), Gate("TEST_PACK"), Gate("EQUIVALENCE"), review,
                 // W4: what project context the spec / the package was made with (reported, not gating).
                 UnitContextUse.From(sp.ContextJson),
-                scaffold is { } scx ? UnitContextUse.From(scaffoldContext.GetValueOrDefault(scx)) : null);
+                scaffold is { } scx ? UnitContextUse.From(scaffoldContext.GetValueOrDefault(scx)) : null,
+                // W5: whether an equivalence check compares this unit's latest package with its source.
+                scaffold is { } sce && subById.TryGetValue(sp.SubroutineId, out var unit)
+                    && EquivalenceApplicability.Applies(unit.SourceLanguage, scaffoldTarget.GetValueOrDefault(sce), unit.RelativePath));
         }).ToList();
 
         var patternRun = await db.PatternAnalysisRuns.AsNoTracking()
@@ -167,11 +172,16 @@ public sealed class ProjectWorkflowService
         }
 
         var assemblies = (await db.ModuleAssemblies.AsNoTracking().Where(a => a.CorpusId == corpusId)
-                .Select(a => new { a.Id, a.SelectionJson, a.State, a.CompileStatus, a.TestStatus, a.TestsTotal, a.TestsFailed, a.UnitCount, a.CreatedAt })
+                .Select(a => new { a.Id, a.SelectionJson, a.State, a.CompileStatus, a.TestStatus, a.TestsTotal, a.TestsFailed, a.UnitCount, a.CreatedAt, a.TargetStack, a.AcceptanceJson })
                 .ToListAsync(ct))
             .Select(a => new WorkflowAssembly(a.Id, WaveIdOf(a.SelectionJson), a.State, a.CompileStatus, a.TestStatus,
-                a.TestsTotal, a.TestsFailed, a.UnitCount, a.CreatedAt))
+                a.TestsTotal, a.TestsFailed, a.UnitCount, a.CreatedAt, a.TargetStack, AcceptanceOf(a.AcceptanceJson)))
             .ToList();
+
+        // W5: how many requirements the acceptance tests have to answer to.
+        var requirementKinds = Acceptance.AcceptanceRules.RequirementKinds;
+        var requirementCount = await db.DocSections.AsNoTracking()
+            .CountAsync(d => d.CorpusId == corpusId && requirementKinds.Contains(d.SectionKind) && d.State != "REJECTED" && d.State != "SUPERSEDED", ct);
 
         return new WorkflowSnapshot
         {
@@ -190,6 +200,7 @@ public sealed class ProjectWorkflowService
             Plan = planSnap,
             Units = units,
             Assemblies = assemblies,
+            RequirementCount = requirementCount,
             ThresholdPercent = settings.Workflow?.PassThresholdPercent ?? WorkflowSettings.DefaultPassThresholdPercent,
             EnforceGlobal = Enforce,
             EnforceProject = settings.Workflow?.Enforce ?? false,
@@ -201,6 +212,13 @@ public sealed class ProjectWorkflowService
             Grants = grants,
         };
     }
+
+    /// <summary>The counts of an assembly's stored acceptance run (<c>assemblies.acceptance_json</c>), null when it never ran.</summary>
+    public static WorkflowAssemblyAcceptance? AcceptanceOf(string? json) =>
+        Acceptance.AcceptanceRules.ReadReport(json) is { } r
+            ? new(r.Status, r.Counts.Requirements, r.Counts.Covered, r.Counts.Passed, r.Counts.Failed, r.Counts.NotCompiled, r.Counts.NotRun,
+                r.Counts.NotGenerated, r.Counts.NotCovered, r.Summary)
+            : null;
 
     /// <summary>The latest EQUIVALENCE run (id and status) of each unit's latest generated code, as the flow board reads it.</summary>
     public static async Task<Dictionary<Guid, (Guid RunId, string Status)>> LatestEquivalenceRunsAsync(

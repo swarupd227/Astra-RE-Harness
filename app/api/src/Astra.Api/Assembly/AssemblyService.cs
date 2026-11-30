@@ -18,7 +18,9 @@ public sealed record AssemblyRequest(
     string? TargetStack = null,
     bool RequireTests = false,
     string? Name = null,
-    string? OverrideReason = null);
+    string? OverrideReason = null,
+    // W5: acceptance tests cost model calls, so they run only when asked for (the copilot's Confirm card states the cost).
+    bool AcceptanceTests = false);
 
 /// <summary>A unit the request matched but the application could not include, and why.</summary>
 public sealed record ExcludedUnit(Guid UnitId, string UnitName, string SourcePath, string Reason);
@@ -26,8 +28,9 @@ public sealed record ExcludedUnit(Guid UnitId, string UnitName, string SourcePat
 /// <summary>
 /// Builds one application from a module's code units: picks each unit's latest package for the target stack that
 /// passed its gates, merges them with the stack's <see cref="IModuleAssembler"/>, stores the project, then builds and
-/// tests it once through the gate pool. A background run on the <see cref="RunEventBus"/> (agent "migration"), so the
-/// conversation narrates it and no request waits on a build.
+/// tests it once through the gate pool; a java-spring application that builds then runs the acceptance tests written
+/// from the project's requirements (<see cref="Acceptance.AcceptanceService"/>). A background run on the
+/// <see cref="RunEventBus"/> (agent "migration"), so the conversation narrates it and no request waits on a build.
 /// </summary>
 public sealed class AssemblyService
 {
@@ -39,11 +42,13 @@ public sealed class AssemblyService
     private readonly IHostApplicationLifetime _lifetime;
     private readonly ILogger<AssemblyService> _logger;
     private readonly Workflow.WorkflowGuard _guard;
+    private readonly Acceptance.AcceptanceService _acceptance;
 
     public AssemblyService(IServiceScopeFactory scopeFactory, RunEventBus bus, IHostApplicationLifetime lifetime, ILogger<AssemblyService> logger,
-        Workflow.WorkflowGuard guard)
+        Workflow.WorkflowGuard guard, Acceptance.AcceptanceService acceptance)
     {
         _guard = guard;
+        _acceptance = acceptance;
         _scopeFactory = scopeFactory;
         _bus = bus;
         _lifetime = lifetime;
@@ -78,7 +83,7 @@ public sealed class AssemblyService
             Name = DefaultName(request, corpus.Name, waveName),
             TargetStack = target,
             State = "RUNNING",
-            SelectionJson = JsonSerializer.Serialize(new { request.PathPrefix, request.WaveId, request.UnitIds, request.RequireTests }, Json),
+            SelectionJson = JsonSerializer.Serialize(new { request.PathPrefix, request.WaveId, request.UnitIds, request.RequireTests, request.AcceptanceTests }, Json),
             Summary = "Starting…",
             CreatedBy = displayName,
             CreatedAt = DateTimeOffset.UtcNow,
@@ -164,12 +169,15 @@ public sealed class AssemblyService
             else if (string.Equals(row.TargetStack, CompileValidator.ReactPythonStack, StringComparison.OrdinalIgnoreCase))
                 await ReactPythonGateAsync(db, blob, storage, row, module, ct);
             else
-                await GateAsync(db, sp.GetRequiredService<MavenClient>(), blob, storage, row, module, ct);
+                await GateAsync(db, sp, blob, storage, row, module, request.AcceptanceTests, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             row.State = "ERRORED";
             row.Summary = "Stopped: the API restarted while this assembly ran. Start it again.";
+            if (Acceptance.AcceptanceRules.ReadReport(row.AcceptanceJson) is { Status: Acceptance.AcceptanceStatus.Running } running)
+                row.AcceptanceJson = Acceptance.AcceptanceRules.Serialize(
+                    Acceptance.AcceptanceService.Errored(running.RunId, "Stopped: the API restarted while the acceptance tests ran. Run them again."));
             row.CompletedAt = DateTimeOffset.UtcNow;
             try { await db.SaveChangesAsync(CancellationToken.None); } catch { /* best effort */ }
         }
@@ -239,8 +247,10 @@ public sealed class AssemblyService
         return (included, excluded);
     }
 
-    private async Task GateAsync(AppDbContext db, MavenClient maven, IBlobClient blob, StorageOptions storage, ModuleAssembly row, AssembledModule module, CancellationToken ct)
+    private async Task GateAsync(AppDbContext db, IServiceProvider sp, IBlobClient blob, StorageOptions storage, ModuleAssembly row, AssembledModule module,
+        bool acceptanceTests, CancellationToken ct)
     {
+        var maven = sp.GetRequiredService<MavenClient>();
         _bus.Publish(row.Id, Agent, "compile", "stage", null, "Waiting for a build slot…");
         using var slot = await GateExecutorPool.Shared.AcquireAsync(ct, ahead =>
         {
@@ -307,12 +317,41 @@ public sealed class AssemblyService
 
         _bus.Publish(row.Id, Agent, "test", "stage", null, "Tests ran.");
         row.TestStatus = timedOutBatches > 0 ? "ERRORED" : failed == 0 && failingBatches.Count == 0 ? "PASSED" : "FAILED";
+        await db.SaveChangesAsync(ct);
+
+        // W5: the requirements' acceptance tests, built apart from the units' tests; their result is recorded beside the
+        // build and test result, never mixed into it.
+        var acceptance = acceptanceTests ? await AcceptanceAsync(db, sp, row, module, ct) : null;
+        var also = acceptance is null ? "" : " " + acceptance;
+
         if (row.TestStatus == "PASSED")
-            await FinishAsync(db, row, "PASSED", $"One application from {row.UnitCount} code units: it builds and all {total} tests pass.", ct);
+            await FinishAsync(db, row, "PASSED", $"One application from {row.UnitCount} code units: it builds and all {total} tests pass.{also}", ct);
         else if (timedOutBatches > 0)
-            await FinishAsync(db, row, "FAILED", $"The application builds; {failed} of {total} tests fail and {timedOutBatches} batch(es) of units did not finish in time. The log names them.", ct);
+            await FinishAsync(db, row, "FAILED", $"The application builds; {failed} of {total} tests fail and {timedOutBatches} batch(es) of units did not finish in time. The log names them.{also}", ct);
         else
-            await FinishAsync(db, row, "FAILED", $"The application builds; {failed} of {total} tests fail together that passed unit by unit. The log names them.", ct);
+            await FinishAsync(db, row, "FAILED", $"The application builds; {failed} of {total} tests fail together that passed unit by unit. The log names them.{also}", ct);
+    }
+
+    /// <summary>
+    /// The acceptance tests of the assembled application; the sentence the assembly's summary carries about them (null
+    /// when the project has no requirements to test against).
+    /// </summary>
+    private async Task<string?> AcceptanceAsync(AppDbContext db, IServiceProvider sp, ModuleAssembly row, AssembledModule module, CancellationToken ct)
+    {
+        var app = new Acceptance.AcceptanceApp(row.Name, module.Report.BasePackage, module.Report.ApplicationClass, module.Files,
+            module.Report.Units.Select(u => new Acceptance.AcceptanceUnit(u.UnitId, u.UnitName, u.SourcePath, u.Package)).ToList());
+        try
+        {
+            var report = await _acceptance.VerifyAsync(db, sp, row, app, row.Id, row.Id, Agent, regenerate: false, ct);
+            return report.Status == Acceptance.AcceptanceStatus.NoRequirements ? null : report.Summary;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _logger.LogError(ex, "Acceptance tests of assembly {Id} failed to run", row.Id);
+            var why = $"Acceptance tests did not run: {ex.Message}";
+            row.AcceptanceJson = Acceptance.AcceptanceRules.Serialize(Acceptance.AcceptanceService.Errored(row.Id, why));
+            return why;
+        }
     }
 
     private static readonly System.Text.RegularExpressions.Regex DotnetSummary = new(
@@ -463,18 +502,44 @@ public sealed class AssemblyService
     private async Task FinishAsync(AppDbContext db, ModuleAssembly row, string state, string summary, CancellationToken ct)
     {
         row.State = state;
-        row.Summary = summary;
+        row.Summary = summary.Length <= MaxSummary ? summary : summary[..(MaxSummary - 1)] + "…";
         row.CompletedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
-        _bus.State(row.Id, Agent, state == "PASSED" ? "SUCCEEDED" : "FAILED", summary);
+        _bus.State(row.Id, Agent, state == "PASSED" ? "SUCCEEDED" : "FAILED", row.Summary);
     }
 
+    /// <summary>The summary column's length.</summary>
+    private const int MaxSummary = 1024;
+
+    /// <summary>
+    /// The acceptance run as the model reads it: the counts, the requirements that do not pass (with a short reason) and
+    /// the ones not covered — not every test case, which the card shows.
+    /// </summary>
+    public static object? AcceptanceDigest(Acceptance.AcceptanceReport? r) => r is null ? null : new
+    {
+        status = r.Status,
+        summary = r.Summary,
+        counts = r.Counts,
+        notPassing = r.Results
+            .Where(x => x.Status is not (Acceptance.RequirementStatus.Passed or Acceptance.RequirementStatus.NotCovered))
+            .Take(25).Select(x => new { x.Ref, x.Status, x.Title, detail = x.Detail.Length <= 200 ? x.Detail : x.Detail[..200] + "…", x.Units }),
+        notCovered = r.Results.Where(x => x.Status == Acceptance.RequirementStatus.NotCovered).Take(40).Select(x => x.Ref),
+        costUsd = r.CostUsd,
+        calls = r.Calls,
+    };
+
     /// <summary>The assembly as the API and the card show it.</summary>
-    public static object Shape(ModuleAssembly a)
+    public static object Shape(ModuleAssembly a) => Build(a, forModel: false);
+
+    /// <summary>The assembly as the model reads it: the same, with the acceptance results digested.</summary>
+    public static object ModelShape(ModuleAssembly a) => Build(a, forModel: true);
+
+    private static object Build(ModuleAssembly a, bool forModel)
     {
         JsonElement? report = null;
         if (a.ReportJson is { Length: > 0 } rj)
             try { report = JsonDocument.Parse(rj).RootElement.Clone(); } catch (JsonException) { }
+        var acceptance = Acceptance.AcceptanceRules.ReadReport(a.AcceptanceJson);
         return new
         {
             id = a.Id,
@@ -495,6 +560,7 @@ public sealed class AssemblyService
             completedAt = a.CompletedAt,
             downloadUrl = a.PackageBlobUri is null ? null : $"/api/v1/assemblies/{a.Id}/package.zip",
             report,
+            acceptance = forModel ? AcceptanceDigest(acceptance) : acceptance,
         };
     }
 }

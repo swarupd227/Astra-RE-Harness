@@ -19,13 +19,15 @@ export function ModuleAssemblyPanel({ corpusId }: { corpusId: string }) {
   const engineer = getPersona() === 'engineer';
   const [pathPrefix, setPathPrefix] = useState('');
   const [requireTests, setRequireTests] = useState(true);
+  // Acceptance tests are written with model calls, so they run only when ticked.
+  const [acceptanceTests, setAcceptanceTests] = useState(false);
   const list = useQuery({
     queryKey: ['assemblies', corpusId],
     queryFn: () => assemblyApi.list(corpusId),
-    refetchInterval: (q) => (q.state.data?.data.some((a) => a.state === 'RUNNING') ? 4000 : false),
+    refetchInterval: (q) => (q.state.data?.data.some((a) => a.state === 'RUNNING' || a.acceptance?.status === 'RUNNING') ? 4000 : false),
   });
   const start = useMutation({
-    mutationFn: () => assemblyApi.start(corpusId, { pathPrefix: pathPrefix.trim() || undefined, requireTests }),
+    mutationFn: () => assemblyApi.start(corpusId, { pathPrefix: pathPrefix.trim() || undefined, requireTests, acceptanceTests }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['assemblies', corpusId] }),
   });
   const rows = list.data?.data ?? [];
@@ -65,6 +67,19 @@ export function ModuleAssemblyPanel({ corpusId }: { corpusId: string }) {
                 data-testid="assembly-require-tests"
               />
               Only code units whose tests pass
+            </label>
+            <label
+              className="flex items-center gap-2 pb-2 text-caption text-ink-secondary"
+              title="Writes one test per covered requirement with model calls (cached tests are free; a few cents per new requirement), then runs them."
+            >
+              <input
+                type="checkbox"
+                checked={acceptanceTests}
+                onChange={(e) => setAcceptanceTests(e.target.checked)}
+                className="accent-volt"
+                data-testid="assembly-acceptance-tests"
+              />
+              Also write and run acceptance tests (model cost)
             </label>
             <Button type="submit" variant="primary" loading={start.isPending} data-testid="assembly-start">
               <Package className="h-4 w-4" aria-hidden="true" />

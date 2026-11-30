@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Astra.Api.Acceptance;
 using Astra.Api.Assembly;
 using Astra.Api.Audit;
 using Astra.Api.Auth;
@@ -10,7 +11,12 @@ using Microsoft.EntityFrameworkCore;
 namespace Astra.Api.Endpoints;
 
 public sealed record StartAssemblyBody(string? PathPrefix, Guid? WaveId, List<Guid>? UnitIds, string? TargetStack, bool? RequireTests, string? Name,
-    Astra.Api.Workflow.WorkflowOverride? Override = null);
+    Astra.Api.Workflow.WorkflowOverride? Override = null, bool? AcceptanceTests = null)
+{
+    /// <summary>The assembly asked for. Acceptance tests (model calls) run only when the body says so.</summary>
+    public AssemblyRequest ToRequest(string? overrideReason) =>
+        new(PathPrefix, WaveId, UnitIds, TargetStack, RequireTests ?? false, Name, overrideReason, AcceptanceTests ?? false);
+}
 
 /// <summary>
 /// One application from a module's code units. POST starts a background run (202 with the assembly id, which is also
@@ -28,8 +34,8 @@ public static class AssemblyEndpoints
                 return Results.Json(new { error = new { code = "auth.engineer_required", message = "Only engineers assemble applications." } }, statusCode: 403);
             var corpus = await db.Corpora.FirstOrDefaultAsync(c => c.Id == id, ct);
             if (corpus is null) return Results.NotFound(new { error = new { code = "corpus.not_found" } });
-            var request = new AssemblyRequest(body?.PathPrefix, body?.WaveId, body?.UnitIds, body?.TargetStack, body?.RequireTests ?? false, body?.Name,
-                Astra.Api.Workflow.WorkflowOverrides.Reason(http, body?.Override));
+            var overrideReason = Astra.Api.Workflow.WorkflowOverrides.Reason(http, body?.Override);
+            var request = body?.ToRequest(overrideReason) ?? new AssemblyRequest(OverrideReason: overrideReason);
             if (ModuleAssemblers.For(request.TargetStack ?? "java-spring") is null)
                 return Results.BadRequest(new { error = new { code = "assembly.stack_unsupported", message = $"Only {string.Join(", ", ModuleAssemblers.Supported)} code can be assembled so far." } });
 
@@ -119,6 +125,37 @@ public static class AssemblyEndpoints
             catch (Exception) { /* narration is best-effort */ }
             await audit.LogAsync("assembly.equivalence.started", "assembly", id, actor, new { runId, live = live == true }, http, ct);
             return Results.Accepted($"/api/v1/assemblies/{id}", new { runId, assemblyId = id, statusUrl = $"/api/v1/assemblies/{id}" });
+        });
+
+        // W5: the acceptance tests written from the requirements pack, run on a built java-spring application. A
+        // background run (202 with its id); every requirement's result lands on the assembly under "acceptance".
+        app.MapPost("/api/v1/assemblies/{id:guid}/validate/acceptance", async (
+            Guid id, bool? regenerate, AppDbContext db, AcceptanceService acceptance, Narrator narrator,
+            Astra.Api.Conversations.ConversationService conversations, DevPersonaContext actor, IAuditLogger audit, HttpContext http, CancellationToken ct) =>
+        {
+            if (actor.Persona != Persona.Engineer)
+                return Results.Json(new { error = new { code = "auth.engineer_required", message = "Only engineers trigger validation." } }, statusCode: 403);
+            var a = await db.ModuleAssemblies.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
+            if (a is null) return Results.NotFound(new { error = new { code = "assembly.not_found" } });
+            if (AcceptanceService.Refusal(a, DateTimeOffset.UtcNow) is { } refusal)
+                return Results.Json(new { error = new { code = refusal.Code, message = refusal.Message } },
+                    statusCode: refusal.Code == "acceptance.stack_unsupported" ? 400 : 409);
+            var runId = await acceptance.StartAsync(db, a, regenerate == true, actor.Persona, actor.DisplayName, ct);
+            try
+            {
+                var thread = await conversations.EnsureProgrammeAsync(a.CorpusId, ct);
+                narrator.Track(runId, thread.Id, AcceptanceService.Agent, "acceptance", a.Name, a.CorpusId, actor.Persona.ToString().ToLowerInvariant(), actor.DisplayName);
+            }
+            catch (Exception) { /* narration is best-effort */ }
+            await audit.LogAsync("assembly.acceptance.started", "assembly", id, actor, new { runId, regenerate = regenerate == true }, http, ct);
+            return Results.Accepted($"/api/v1/assemblies/{id}", new { runId, assemblyId = id, statusUrl = $"/api/v1/assemblies/{id}" });
+        });
+
+        app.MapGet("/api/v1/assemblies/{id:guid}/acceptance/log", async (Guid id, AppDbContext db, IBlobClient blob, CancellationToken ct) =>
+        {
+            var json = await db.ModuleAssemblies.AsNoTracking().Where(x => x.Id == id).Select(x => x.AcceptanceJson).FirstOrDefaultAsync(ct);
+            if (AcceptanceRules.ReadReport(json) is not { LogUri.Length: > 0 } r) return Results.NotFound(new { error = new { code = "acceptance.no_log" } });
+            return Results.Text(await blob.GetTextAsync(r.LogUri!, ct), "text/plain");
         });
 
         // A live preview of the assembled application (the preview runner serves its app.main and built React app).

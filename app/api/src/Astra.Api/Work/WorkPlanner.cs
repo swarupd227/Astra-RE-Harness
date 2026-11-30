@@ -10,9 +10,13 @@ public static class WorkStages
     public const string Scaffold = "scaffold";
     public const string Compile = "compile";
     public const string TestPack = "test-pack";
+    /// <summary>W5: the equivalence check of a unit's latest code against its source. Only when asked for ("verify the wave").</summary>
+    public const string Equivalence = "equivalence";
 
-    public static readonly IReadOnlyList<string> Order = new[] { Extract, Signoff, Scaffold, Compile, TestPack };
-    public static readonly IReadOnlyList<string> Machine = new[] { Extract, Scaffold, Compile, TestPack };
+    public static readonly IReadOnlyList<string> Order = new[] { Extract, Signoff, Scaffold, Compile, TestPack, Equivalence };
+    public static readonly IReadOnlyList<string> Machine = new[] { Extract, Scaffold, Compile, TestPack, Equivalence };
+    /// <summary>The stages a run takes when none are named: the per-unit pipeline.</summary>
+    public static readonly IReadOnlyList<string> Default = new[] { Extract, Signoff, Scaffold, Compile, TestPack };
 
     public static bool IsHuman(string kind) => kind == Signoff;
 
@@ -31,6 +35,7 @@ public static class WorkStages
         Scaffold => "generated",
         Compile => "compiled",
         TestPack => "test packs passed",
+        Equivalence => "agree with their source",
         _ => kind,
     };
 
@@ -42,6 +47,7 @@ public static class WorkStages
         [Scaffold] = 4,
         [Compile] = 2,
         [TestPack] = 2,
+        [Equivalence] = 2,
     };
 
     /// <summary>The most agents a stage may run at once, whatever is asked.</summary>
@@ -65,11 +71,11 @@ public static class WorkStages
     /// between them: it can never be left out to get unsigned code generated.</summary>
     public static IReadOnlyList<string> Normalise(IEnumerable<string>? requested)
     {
-        var set = (requested ?? Order)
+        var set = (requested ?? Default)
             .Select(s => s.Trim().ToLowerInvariant().Replace('_', '-'))
             .ToHashSet();
-        if (set.Count == 0) set = Order.ToHashSet();
-        if (set.Contains(Extract) && (set.Contains(Scaffold) || set.Contains(Compile) || set.Contains(TestPack)))
+        if (set.Count == 0) set = Default.ToHashSet();
+        if (set.Contains(Extract) && (set.Contains(Scaffold) || set.Contains(Compile) || set.Contains(TestPack) || set.Contains(Equivalence)))
             set.Add(Signoff);
         return Order.Where(set.Contains).ToList();
     }
@@ -105,9 +111,20 @@ public static class WorkPlanner
         var items = new List<PlannedItem>();
         var skipped = new List<SkippedRoutine>();
         var again = regenerate && stages.Contains(WorkStages.Scaffold);
+        // W5: comparing code with its source changes no unit's state, so any unit not being worked on right now is taken
+        // (committed ones too); a unit without code fails its step with the reason.
+        var compareOnly = stages.Count == 1 && stages[0] == WorkStages.Equivalence;
 
         foreach (var r in routines)
         {
+            if (compareOnly)
+            {
+                if (r.State is "EXTRACTING" or "SCAFFOLDING") skipped.Add(new(r.Id, r.Name, BusyOrDoneReason(r.State)));
+                else items.Add(new PlannedItem(newId(), WorkStages.Equivalence, r.Id, r.Name, Array.Empty<Guid>(),
+                    r.WaveNumber * 10 + WorkStages.IndexOf(WorkStages.Equivalence)));
+                continue;
+            }
+
             var entry = again && r.State == "SCAFFOLDED" ? WorkStages.Scaffold : EntryStage(r.State);
             if (entry is null)
             {
@@ -158,7 +175,7 @@ public static class WorkPlanner
         "PARSED" => stage == WorkStages.Extract,
         "DRAFT" or "IN_REVIEW" => stage == WorkStages.Signoff,
         "SIGNED" => stage == WorkStages.Scaffold,
-        "SCAFFOLDED" => stage is WorkStages.Compile or WorkStages.TestPack,
+        "SCAFFOLDED" => stage is WorkStages.Compile or WorkStages.TestPack or WorkStages.Equivalence,
         _ => false,
     };
 

@@ -541,6 +541,7 @@ public sealed class AppDbContext : DbContext
             b.Property(x => x.TestsTotal).HasColumnName("tests_total");
             b.Property(x => x.TestsFailed).HasColumnName("tests_failed");
             b.Property(x => x.Summary).HasColumnName("summary").HasMaxLength(1024).IsRequired();
+            b.Property(x => x.AcceptanceJson).HasColumnName("acceptance_json").HasColumnType("jsonb");
             b.Property(x => x.CreatedBy).HasColumnName("created_by").HasMaxLength(200);
             b.Property(x => x.CreatedAt).HasColumnName("created_at");
             b.Property(x => x.CompletedAt).HasColumnName("completed_at");
