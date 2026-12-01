@@ -773,7 +773,13 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
         yield return Stage("validating", 3, "Parsing the converted unit");
 
         // Parts of one unit (and stubs several parts wrote) compile as one: a member or class attribute written twice is kept once.
-        var files = FaithfulParts.Dedupe(FaithfulConversion.MergeParts(written), unit.ClassName);
+        // Names the code uses that nothing declares but the symbol table (or the module's own declarations) knows get a
+        // declaration — before the dedupe, so a stub class extended here becomes one partial type with the model's.
+        var allParts = FaithfulConversion.MergeParts(written);
+        if (FaithfulConversion.SupportsParts(request.SourceSchema))
+            allParts = Vb6MissingDeclarations.Fill(allParts, request.ProjectSymbols, request.OriginalSourceText, unit.ClassName,
+                isModule: unit.UnitPath.EndsWith(".bas", StringComparison.OrdinalIgnoreCase));
+        var files = FaithfulParts.Dedupe(allParts, unit.ClassName);
         var package = FaithfulConversion.MergeWithArchetype(files, archetype)
             .Select(f => new GeneratedFile(f.Path, f.Language, f.Content, f.DerivedFromClaimIds))
             .ToList();
