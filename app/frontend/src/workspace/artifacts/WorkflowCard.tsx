@@ -182,6 +182,42 @@ function VerificationLine({ workflow }: { workflow: Props }) {
   );
 }
 
+/**
+ * The closing report (W6): the latest version, whether it still matches the project's data, and the sentence that opens
+ * it. Generating one is the workflow's next action once every wave is verified.
+ */
+function ClosingLine({ workflow, onIntent }: { workflow: Props; onIntent?: (intent: string) => void }) {
+  if (!workflow.closingReport) return null;
+  const c = obj(workflow.closingReport);
+  const current = bool(c.current);
+  return (
+    <p
+      className="flex flex-wrap items-baseline gap-x-2 text-micro text-ink-secondary"
+      data-testid="project-workflow-closing"
+      data-version={num(c.version)}
+      data-current={current ? 'true' : 'false'}
+      data-complete={bool(c.complete) ? 'true' : 'false'}
+    >
+      <span className="font-medium text-ink-primary">Closing report version {num(c.version)}</span>
+      <span>{bool(c.complete) ? 'complete' : 'interim'}</span>
+      <span className={current ? 'text-ink-secondary' : 'text-status-warn'}>{current ? 'matches the current data' : 'out of date'}</span>
+      <span className="text-ink-tertiary">
+        {str(c.generatedBy)}, {str(c.generatedAt).slice(0, 10)}
+      </span>
+      {onIntent && (
+        <button
+          type="button"
+          onClick={() => onIntent('Show the closing report')}
+          data-testid="project-workflow-closing-show"
+          className="rounded-sm underline underline-offset-2 hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-volt"
+        >
+          Show the closing report
+        </button>
+      )}
+    </p>
+  );
+}
+
 /** The Admin's standing overrides that are active now (W3). */
 function ActiveGrants({ workflow }: { workflow: Props }) {
   const grants = arr(workflow.activeGrants).map(obj);
@@ -298,6 +334,8 @@ export function WorkflowView({
       <WorkflowRecords workflow={workflow} />
 
       <ActiveGrants workflow={workflow} />
+
+      <ClosingLine workflow={workflow} onIntent={onIntent} />
 
       {outside && (
         <div className="rounded-md border border-status-warn/40 bg-status-warn/10 px-2.5 py-1.5 text-micro text-ink-secondary" data-testid="project-workflow-outside">

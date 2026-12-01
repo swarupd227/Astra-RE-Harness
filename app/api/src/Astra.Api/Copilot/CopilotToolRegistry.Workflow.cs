@@ -20,7 +20,7 @@ public sealed partial class CopilotToolRegistry
     public static readonly IReadOnlySet<string> GuardedTools = new HashSet<string>(StringComparer.Ordinal)
     {
         "extract_spec", "generate_scaffold", "run_wave", "extract_many", "generate_many", "assemble_module",
-        "generate_migration_plan", "approve_migration_plan",
+        "generate_migration_plan", "approve_migration_plan", "generate_closing_report",
     };
 
     private void RegisterWorkflowTools()
@@ -161,7 +161,80 @@ public sealed partial class CopilotToolRegistry
             },
             Execute = RevokeOverrideAsync,
         });
+        _tools.Add(new CopilotTool
+        {
+            Name = "generate_closing_report",
+            Agent = "programme",
+            Mutating = true,
+            AllowedPersonas = new[] { Persona.Admin },
+            Description = "Generate the project's closing report (the Close phase) and store it as the next version: built from the platform's records without a model — repository facts, scope and decision, per-wave results (specs signed or deferred, compile, test pack, equivalence same/differ/could-not-compare/reviewed, acceptance per requirement, assembled applications), overrides and deviations with reasons, the model cost the ledger can attribute, and what is not done; unmeasured items say 'not measured'. Downloadable as Markdown, HTML, PDF and an evidence pack zip. The Close gate is met when every wave is verified and the latest report matches the project's current data; a report generated before that is interim and needs an override. Use for 'generate the closing report', 'close the project'. Admin only.",
+            InputSchema = Obj(("corpusId", Str("Programme id or name. Optional in a programme thread."))),
+            Describe = DescribeClosingReportAsync,
+            Execute = GenerateClosingReportAsync,
+        });
+        _tools.Add(new CopilotTool
+        {
+            Name = "get_closing_report",
+            Agent = "programme",
+            Description = "Read the project's stored closing report: its version, whether it is complete or interim, whether it still matches the project's data (out of date otherwise), the per-wave results, what is not done, the cost statement and the download links. Use for 'show the closing report', 'is the closing report current', 'download the evidence pack'.",
+            InputSchema = Obj(
+                ("corpusId", Str("Programme id or name. Optional in a programme thread.")),
+                ("version", Int("A specific version. Default: the latest."))),
+            Execute = GetClosingReportAsync,
+        });
     }
+
+    private static async Task<string> DescribeClosingReportAsync(JsonElement input, ToolContext ctx)
+    {
+        var corpus = await ResolveCorpusAsync(input, ctx);
+        if (corpus is null) return "generate the closing report (name the programme first)";
+        var wf = await ctx.Services.GetRequiredService<ProjectWorkflowService>().GetAsync(ctx.Db, corpus.Id, ctx.Ct);
+        var next = (await ctx.Db.ClosingReports.AsNoTracking().Where(r => r.CorpusId == corpus.Id)
+            .OrderByDescending(r => r.Version).Select(r => (int?)r.Version).FirstOrDefaultAsync(ctx.Ct) ?? 0) + 1;
+        var verified = wf?.Waves.Count(w => w.Verified) ?? 0;
+        var waves = wf?.Waves.Count ?? 0;
+        var state = waves > 0 && verified == waves
+            ? $"every wave is verified ({verified} of {waves}), so this report closes the project"
+            : waves == 0 ? "there is no approved plan, so the report is interim and does not close the project"
+            : $"{verified} of {waves} waves verified, so the report is interim and does not close the project";
+        return $"generate closing report version {next} for {corpus.Name} from the project's records (no model calls) and store it, as {ctx.Actor.DisplayName}: {state}";
+    }
+
+    private static async Task<ToolResult> GenerateClosingReportAsync(JsonElement input, ToolContext ctx)
+    {
+        var corpus = await ResolveCorpusAsync(input, ctx);
+        if (corpus is null) return NoCorpus(input);
+        var narrator = ctx.Services.GetRequiredService<WorkflowNarrator>();
+        var before = await narrator.CaptureAsync(corpus.Id, ctx.Ct);
+        try
+        {
+            var (stored, error) = await ctx.Services.GetRequiredService<ClosingReportService>().GenerateAsync(
+                ctx.Db, corpus.Id, ctx.Actor, ctx.Services.GetRequiredService<IAuditLogger>(), null, OverrideReasonOf(input), ctx.Ct);
+            if (error is not null) return ToolResult.Failure(error.Code, error.Message);
+            narrator.NarrateAfter(corpus.Id, before);
+            return ClosingResult(stored!, $"generated closing report version {stored!.Record.Version} for {corpus.Name} ({(stored.Record.Complete ? "complete" : "interim")})");
+        }
+        catch (WorkflowRefusedException refused)
+        {
+            return WorkflowRefusal(refused.Decision);
+        }
+    }
+
+    private static async Task<ToolResult> GetClosingReportAsync(JsonElement input, ToolContext ctx)
+    {
+        var corpus = await ResolveCorpusAsync(input, ctx);
+        if (corpus is null) return NoCorpus(input);
+        var version = ReadInt(input, "version");
+        var stored = await ctx.Services.GetRequiredService<ClosingReportService>().GetAsync(ctx.Db, corpus.Id, version, ctx.Ct);
+        if (stored is null)
+            return ToolResult.Failure("closing_report.none",
+                $"{corpus.Name} has no closing report{(version is { } v ? $" version {v}" : "")} yet. An Admin generates it with \"{ProjectWorkflowDeriver.GenerateClosingSentence}\".");
+        return ClosingResult(stored, $"read closing report version {stored.Record.Version} of {corpus.Name}{(stored.Current ? "" : " (out of date)")}");
+    }
+
+    private static ToolResult ClosingResult(StoredClosingReport stored, string summary) =>
+        new(true, ClosingReportCards.ModelPayload(stored), summary,
+            new[] { ToolResult.Artifact("closingReport", stored.Record.CorpusId.ToString(), ClosingReportCards.From(stored)) });
 
     private static async Task<ToolResult> ReviewEquivalenceAsync(JsonElement input, ToolContext ctx)
     {

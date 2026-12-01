@@ -63,6 +63,27 @@ public sealed class DocsGenerationOrchestrator
 
     public sealed record GenerateOptions(IReadOnlyList<string> Stages, int? Take, bool Force);
 
+    /// <summary>
+    /// Module pages are written from the code unit summaries. Asked for module pages on a source version that has no
+    /// summaries, the run writes those first — otherwise it would report success without writing a single page, and the
+    /// workflow's "Generate the module docs and glossary" could never meet the Understand gate.
+    /// </summary>
+    public static IReadOnlyList<string> WithPrerequisites(IReadOnlyList<string> stages, bool hasSummaries) =>
+        !hasSummaries
+        && stages.Contains("module", StringComparer.OrdinalIgnoreCase)
+        && !stages.Contains("routine-summary", StringComparer.OrdinalIgnoreCase)
+            ? stages.Prepend("routine-summary").ToList()
+            : stages;
+
+    /// <summary>The stages a run of these would actually have on the project's latest source version.</summary>
+    public static async Task<IReadOnlyList<string>> PlannedStagesAsync(AppDbContext db, Guid corpusId, IReadOnlyList<string> stages, CancellationToken ct)
+    {
+        var version = await db.Corpora.AsNoTracking().Where(c => c.Id == corpusId).Select(c => c.LatestVersionId).FirstOrDefaultAsync(ct);
+        var hasSummaries = await db.DocSections.AsNoTracking()
+            .AnyAsync(d => d.CorpusId == corpusId && d.SourceVersionId == version && d.SectionKind == "routine-summary", ct);
+        return WithPrerequisites(stages, hasSummaries);
+    }
+
     public async Task<Guid> StartAsync(Guid corpusId, GenerateOptions opts, CancellationToken ct)
     {
         if (opts.Stages.Count == 0)
@@ -81,6 +102,7 @@ public sealed class DocsGenerationOrchestrator
             if (corpus.LatestVersionId is null)
                 throw new InvalidOperationException($"Corpus {corpus.Name} has no ingested version.");
             sourceVersionId = corpus.LatestVersionId.Value;
+            opts = opts with { Stages = await PlannedStagesAsync(db, corpusId, opts.Stages, ct) };
 
             var run = new DocGenerationRun
             {

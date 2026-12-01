@@ -372,6 +372,7 @@ builder.Services.AddSingleton<Astra.Api.Workflow.WorkflowGuard>();
 builder.Services.AddSingleton<Astra.Api.Workflow.ProjectDecisionService>();
 // Guided workflow W3: equivalence reviews and standing overrides; narration of workflow changes into the project's thread.
 builder.Services.AddSingleton<Astra.Api.Workflow.WorkflowRecordsService>();
+builder.Services.AddScoped<Astra.Api.Workflow.ClosingReportService>();
 builder.Services.AddSingleton<Astra.Api.Workflow.WorkflowNarrator>();
 builder.Services.AddScoped<Astra.Api.Validation.GoldenDatasetScorer>();
 builder.Services.AddHttpClient("gfortran");
@@ -1391,6 +1392,25 @@ using (var scope = app.Services.CreateScope())
             ALTER TABLE scaffolds ADD COLUMN IF NOT EXISTS context_json jsonb NULL;
             """);
 
+        // Guided workflow W6 — generated closing reports (append-only versions) the Close gate reads.
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS closing_reports (
+                id                   uuid         PRIMARY KEY,
+                corpus_id            uuid         NOT NULL,
+                version              integer      NOT NULL,
+                source_version_id    uuid         NULL,
+                complete             boolean      NOT NULL DEFAULT false,
+                fingerprint          varchar(64)  NOT NULL,
+                summary              text         NOT NULL,
+                report_json          text         NOT NULL,
+                markdown             text         NOT NULL,
+                generated_by         varchar(160) NOT NULL,
+                generated_by_persona varchar(32)  NOT NULL,
+                generated_at         timestamptz  NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_closing_reports_corpus_id_version" ON closing_reports (corpus_id, version);
+            """);
+
         // Phase 14.0 — merge any already-approved (PRODUCTION) archetype
         // proposals into the live in-memory registry, so archetypes
         // authored inside the app survive a restart without ever having
@@ -1611,6 +1631,7 @@ app.MapHealthEndpoints();
 app.MapAuthEndpoints();
 app.MapAssemblyEndpoints();
 app.MapWorkflowEndpoints();
+app.MapClosingReportEndpoints();
 app.MapWhoamiEndpoint();
 app.MapSystemStatsEndpoint();
 // Task #178 — apply any UI-stored LLM key before serving, then expose the

@@ -66,7 +66,8 @@ export type ArtifactKind =
   | 'qualityReport'
   | 'qualityRollup'
   | 'qualityTriage'
-  | 'workflow';
+  | 'workflow'
+  | 'closingReport';
 
 export type Artifact = {
   kind: ArtifactKind;

@@ -64,6 +64,18 @@ public static class WorkflowNarration
                 sentences.Add($"The {p.Title} gate{forWave} is no longer met" + (gap is null ? "." : $": {LowerFirst(gap.Label)} — {gap.Detail}."));
             }
         }
+        // W6: the Close gate — met when the report is generated for the project's current data, lost when that data moves.
+        if (before.Phases.Count > ProjectWorkflowDeriver.Close && after.Phases.Count > ProjectWorkflowDeriver.Close)
+        {
+            var was = before.Phases[ProjectWorkflowDeriver.Close].Gate.Met;
+            var now = after.Phases[ProjectWorkflowDeriver.Close].Gate.Met;
+            if (!was && now)
+                sentences.Add($"Closing report version {after.ClosingReport?.Version ?? 1} is generated and every wave is verified, so the Close gate is met.");
+            else if (was && !now)
+                sentences.Add(after.ClosingReport is { Current: false } stale
+                    ? $"The Close gate is no longer met: closing report version {stale.Version} is out of date because the project's data changed after it."
+                    : "The Close gate is no longer met.");
+        }
         if (sentences.Count == 0) return null;
         var kept = sentences.Take(2).ToList();
         var next = after.NextAction.Sentence;

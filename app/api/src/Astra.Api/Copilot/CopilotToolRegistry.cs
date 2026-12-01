@@ -388,8 +388,17 @@ public sealed partial class CopilotToolRegistry
             Description = "Generate documentation for a programme (routine summaries, module docs, overview, catalogs, diagrams). Long-running. Admin only.",
             InputSchema = Obj(
                 ("corpusId", Str("Programme id or name. Optional in a programme thread.")),
-                ("stages", Arr("Optional stage subset: routine-summary, module, overview, data-dictionary, glossary, interface, business-rules, sequence-diagram, dependency-diagram."))),
-            Describe = async (input, ctx) => $"generate documentation for {(await ResolveCorpusAsync(input, ctx))?.Name ?? "this programme"}",
+                ("stages", Arr("Optional stage subset: routine-summary, module, overview, data-dictionary, glossary, interface, business-rules, sequence-diagram, dependency-diagram. The requirements pack is only generated when asked for: capability-map, process-flow, functional-requirement, nfr."))),
+            Describe = async (input, ctx) =>
+            {
+                var corpus = await ResolveCorpusAsync(input, ctx);
+                var asked = ReadArray(input, "stages");
+                var added = corpus is not null && asked.Count > 0
+                    && (await DocsGenerationOrchestrator.PlannedStagesAsync(ctx.Db, corpus.Id, asked, ctx.Ct)).Count > asked.Count;
+                return $"generate documentation for {corpus?.Name ?? "this programme"}"
+                    + (asked.Count > 0 ? $" ({string.Join(", ", asked)})" : "")
+                    + (added ? " — module pages are written from the code unit summaries, which do not exist yet, so those are written first" : "");
+            },
             Execute = GenerateDocsAsync,
         });
         _tools.Add(new CopilotTool
@@ -1320,6 +1329,7 @@ public sealed partial class CopilotToolRegistry
         {
             return ToolResult.Failure("docs.precondition_failed", ex.Message);
         }
+        stages = (await DocsGenerationOrchestrator.PlannedStagesAsync(ctx.Db, corpus.Id, stages, ctx.Ct)).ToList();
         var narrator = ctx.Services.GetRequiredService<Narrator>();
         narrator.Track(runId, ctx.ConversationId, "discovery", "docs", corpus.Name, corpus.Id,
             ctx.Actor.Persona.ToString().ToLowerInvariant(), ctx.Actor.DisplayName);

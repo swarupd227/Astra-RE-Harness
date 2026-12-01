@@ -88,7 +88,7 @@ three words.
 ## The card registry (`src/workspace/artifacts/`)
 
 `funnel · runProgress · routineList · clusterGrid · specSummary · programmeList · routine · gateResults ·
-scaffoldTree · planWaves · flowBoard · assessment · docSection · workRun · reviewQueue · assembly · qualityReport · qualityRollup · qualityTriage · workflow · text`. A card renders from `{kind, refId, props}` in the
+scaffoldTree · planWaves · flowBoard · assessment · docSection · workRun · reviewQueue · assembly · qualityReport · qualityRollup · qualityTriage · workflow · closingReport · text`. A card renders from `{kind, refId, props}` in the
 message's `artifacts`; the same component powers the card size, the pane size, and (where one exists) the
 page. Props contracts live in `ArtifactBuilders.cs`; the frontend must be defensive (`props.items ?? []`).
 `workRun` (many agents across many routines) and `reviewQueue` (specs waiting for an SME) keep themselves current
@@ -108,6 +108,11 @@ accept the risk / likely a false positive). It is advisory. A person decides: "a
 because …" (tool `accept_quality_risk`, SME or Admin only, reason required, never on an AI finding) or *Accept the risk…*
 on the validation report. An accepted finding stops counting from the next quality run; the quality report shows who
 accepted it, when and why; a decision is revoked, never deleted (`Validation/Quality/QualityDecisions.cs`).
+
+`closingReport` ("generate the closing report" / "show the closing report", tools `generate_closing_report` and
+`get_closing_report`) is the project's stored closing report: complete or interim, current or out of date, results and
+waves (unmeasured items say "not measured"), what is not done, the cost statement and the downloads
+(`docs/05_Runtime/guided-workflow.md`).
 
 ## Citations and evidence (`src/evidence/`)
 

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Astra.Api.Artefacts;
 using Astra.Api.Persistence;
@@ -12,7 +13,6 @@ namespace Astra.Api.Workflow;
 /// </summary>
 public sealed class ProjectWorkflowService
 {
-    private static readonly string[] Stages = { "COMPILE", "TEST_PACK", "EQUIVALENCE" };
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     private readonly IConfiguration _config;
@@ -62,7 +62,7 @@ public sealed class ProjectWorkflowService
         var subById = subs.ToDictionary(s => s.Id);
         var scaffoldIds = latestScaffold.Values.ToList();
         var runs = scaffoldIds.Count == 0 ? new() : await db.ValidationRuns.AsNoTracking()
-            .Where(r => scaffoldIds.Contains(r.ScaffoldId) && Stages.Contains(r.Stage))
+            .Where(r => scaffoldIds.Contains(r.ScaffoldId))
             .Select(r => new { r.Id, r.ScaffoldId, r.Stage, r.Status, r.StartedAt }).ToListAsync(ct);
         var latestRunRow = runs.GroupBy(r => (r.ScaffoldId, r.Stage))
             .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.StartedAt).First());
@@ -104,10 +104,10 @@ public sealed class ProjectWorkflowService
             ? await db.PatternClusters.AsNoTracking().CountAsync(c => c.PatternAnalysisRunId == runId, ct)
             : 0;
 
-        var docCounts = await db.DocSections.AsNoTracking()
+        var docRows = await db.DocSections.AsNoTracking()
             .Where(d => d.CorpusId == corpusId && d.State != "SUPERSEDED")
-            .GroupBy(d => d.SectionKind).Select(g => new { Kind = g.Key, Count = g.Count() })
-            .ToDictionaryAsync(x => x.Kind, x => x.Count, ct);
+            .GroupBy(d => d.SectionKind).Select(g => new { Kind = g.Key, Count = g.Count(), Changed = g.Max(x => x.UpdatedAt) })
+            .ToListAsync(ct);
 
         var plan = await db.MigrationPlans.AsNoTracking()
             .Where(p => p.CorpusId == corpusId && p.Status != "archived" && p.ArchivedAt == null)
@@ -171,9 +171,10 @@ public sealed class ProjectWorkflowService
                 multi.Count(c => proposals.Any(p => p.State == "PRODUCTION" && For(c.Id, c.SuggestedArchetypeName, p.ProposedArchetypeId, p.PatternClusterId))));
         }
 
-        var assemblies = (await db.ModuleAssemblies.AsNoTracking().Where(a => a.CorpusId == corpusId)
-                .Select(a => new { a.Id, a.SelectionJson, a.State, a.CompileStatus, a.TestStatus, a.TestsTotal, a.TestsFailed, a.UnitCount, a.CreatedAt, a.TargetStack, a.AcceptanceJson })
-                .ToListAsync(ct))
+        var assemblyRows = await db.ModuleAssemblies.AsNoTracking().Where(a => a.CorpusId == corpusId)
+            .Select(a => new { a.Id, a.SelectionJson, a.State, a.CompileStatus, a.TestStatus, a.TestsTotal, a.TestsFailed, a.UnitCount, a.CreatedAt, a.CompletedAt, a.TargetStack, a.AcceptanceJson })
+            .ToListAsync(ct);
+        var assemblies = assemblyRows
             .Select(a => new WorkflowAssembly(a.Id, WaveIdOf(a.SelectionJson), a.State, a.CompileStatus, a.TestStatus,
                 a.TestsTotal, a.TestsFailed, a.UnitCount, a.CreatedAt, a.TargetStack, AcceptanceOf(a.AcceptanceJson)))
             .ToList();
@@ -182,6 +183,31 @@ public sealed class ProjectWorkflowService
         var requirementKinds = Acceptance.AcceptanceRules.RequirementKinds;
         var requirementCount = await db.DocSections.AsNoTracking()
             .CountAsync(d => d.CorpusId == corpusId && requirementKinds.Contains(d.SectionKind) && d.State != "REJECTED" && d.State != "SUPERSEDED", ct);
+
+        // W6: the latest closing report, and the revision of the rows it reports on (see ClosingFingerprint).
+        var closing = await db.ClosingReports.AsNoTracking()
+            .Where(r => r.CorpusId == corpusId).OrderByDescending(r => r.Version)
+            .Select(r => new WorkflowClosingReport(r.Id, r.Version, r.Fingerprint, r.GeneratedAt, r.GeneratedBy, r.Complete))
+            .FirstOrDefaultAsync(ct);
+        var revision = new List<string> { $"version:{corpus.LatestVersionId}" };
+        static string At(DateTimeOffset? t) => t is { } v ? v.UtcTicks.ToString(CultureInfo.InvariantCulture) : "";
+        revision.AddRange(latestSpec.Values.Select(sp => $"spec:{sp.Id}:{sp.State}:{At(sp.UpdatedAt)}"));
+        revision.AddRange(scaffoldIds.Select(id => $"package:{id}"));
+        revision.AddRange(runs.Select(r => $"run:{r.Id}:{r.Status}"));
+        revision.AddRange(assemblyRows.Select(a => $"assembly:{a.Id}:{a.State}:{At(a.CompletedAt)}:{Acceptance.AcceptanceRules.ReadReport(a.AcceptanceJson)?.RunId}"));
+        revision.AddRange((await db.EquivalenceReviews.AsNoTracking().Where(r => r.CorpusId == corpusId).Select(r => r.Id).ToListAsync(ct))
+            .Select(id => $"review:{id}"));
+        revision.AddRange((await db.WorkflowDeferrals.AsNoTracking().Where(d => d.CorpusId == corpusId).Select(d => new { d.Id, d.LiftedAt }).ToListAsync(ct))
+            .Select(d => $"deferral:{d.Id}:{At(d.LiftedAt)}"));
+        revision.AddRange((await db.WorkflowOverrideGrants.AsNoTracking().Where(g => g.CorpusId == corpusId).Select(g => new { g.Id, g.RevokedAt }).ToListAsync(ct))
+            .Select(g => $"grant:{g.Id}:{At(g.RevokedAt)}"));
+        if (scaffoldIds.Count > 0)
+            revision.AddRange((await db.QualityDecisions.AsNoTracking().Where(q => scaffoldIds.Contains(q.ScaffoldId)).Select(q => new { q.Id, q.RevokedAt }).ToListAsync(ct))
+                .Select(q => $"quality:{q.Id}:{At(q.RevokedAt)}"));
+        revision.AddRange(docRows.Select(d => $"docs:{d.Kind}:{d.Count}:{At(d.Changed)}"));
+        if (plan is not null) revision.Add($"plan:{plan.Id}:{plan.Status}:{At(plan.ApprovedAt)}");
+        revision.AddRange(settings.ExpectedCounts.Select(x => $"expected:{x.Key}:{x.Value}"));
+        revision.Sort(StringComparer.Ordinal);
 
         return new WorkflowSnapshot
         {
@@ -194,7 +220,7 @@ public sealed class ProjectWorkflowService
             ExpectedCountKeys = settings.ExpectedCounts.Count,
             PatternRunState = patternRun?.State,
             ClusterCount = clusters,
-            DocCounts = docCounts,
+            DocCounts = docRows.ToDictionary(x => x.Kind, x => x.Count),
             TargetStack = settings.TargetStack,
             DefaultTarget = Llm.TargetStacks.DefaultFor(language),
             Plan = planSnap,
@@ -210,6 +236,8 @@ public sealed class ProjectWorkflowService
             Templates = templates,
             OutOfScope = outOfScope,
             Grants = grants,
+            ClosingReport = closing,
+            DataRevision = string.Join(';', revision),
         };
     }
 

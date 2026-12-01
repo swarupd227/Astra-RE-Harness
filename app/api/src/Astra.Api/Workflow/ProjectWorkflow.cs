@@ -92,6 +92,17 @@ public sealed record WorkflowAcceptanceSummary(
 public sealed record WorkflowVerification(string Scope, WorkflowEquivalenceSummary Equivalence, WorkflowAcceptanceSummary Acceptance);
 
 /// <summary>
+/// W6: the latest stored closing report, as the Close gate reads it. <see cref="Fingerprint"/> is the
+/// <see cref="ClosingFingerprint"/> of the data it was generated from: it is current while the project's data still
+/// gives the same one, and out of date as soon as anything it reports on changes.
+/// </summary>
+public sealed record WorkflowClosingReport(
+    Guid Id, int Version, string Fingerprint, DateTimeOffset GeneratedAt, string GeneratedBy, bool Complete = false);
+
+/// <summary>W6: the closing report as the workflow shows it — its version and whether it still matches the data.</summary>
+public sealed record WorkflowClosingStatus(Guid Id, int Version, DateTimeOffset GeneratedAt, string GeneratedBy, bool Current, bool Complete);
+
+/// <summary>
 /// Everything the workflow is derived from, read in one go by <see cref="ProjectWorkflowService"/>. Nothing here is
 /// workflow state of its own: the workflow is recomputed from this on every read.
 /// </summary>
@@ -143,6 +154,14 @@ public sealed record WorkflowSnapshot
     public IReadOnlySet<Guid> OutOfScope { get; init; } = new HashSet<Guid>();
     /// <summary>W3: the Admin's standing overrides that are active now (not revoked, not expired) — read with the clock by the loader.</summary>
     public IReadOnlyList<WorkflowGrant> Grants { get; init; } = Array.Empty<WorkflowGrant>();
+    /// <summary>W6: the latest closing report stored for the project, null when none was generated.</summary>
+    public WorkflowClosingReport? ClosingReport { get; init; }
+    /// <summary>
+    /// W6: the ids, states and times of the rows behind the snapshot (specs, packages, gate runs, assemblies, reviews,
+    /// deferrals, grants, documentation, decisions, plan, expected counts), so a new run with the same outcome still
+    /// counts as a change for <see cref="ClosingFingerprint"/>.
+    /// </summary>
+    public string DataRevision { get; init; } = "";
 
     public int Docs(string kind) => DocCounts.TryGetValue(kind, out var n) ? n : 0;
     public bool IsDeferred(Guid unit) => Deferred.ContainsKey(unit);
@@ -283,7 +302,8 @@ public sealed record ProjectWorkflow(
     int OutOfScopeCount = 0,
     WorkflowWaveProgress? Wave = null,
     WorkflowContextCoverage? ContextCoverage = null,
-    WorkflowVerification? Verification = null);
+    WorkflowVerification? Verification = null,
+    WorkflowClosingStatus? ClosingReport = null);
 
 /// <summary>Project setting: <c>{"workflow": {"passThresholdPercent": 90, "enforce": true}}</c>.</summary>
 public sealed record WorkflowSettings
@@ -320,7 +340,7 @@ public static class ProjectWorkflowDeriver
         ("specify", "Specify", "Engineer → SME"),
         ("build", "Build", "Engineer"),
         ("verify", "Verify", "Engineer → SME"),
-        ("close", "Close", "automatic"),
+        ("close", "Close", "Admin"),
     };
 
     public const int Intake = 0, Understand = 1, Assess = 2, Plan = 3, Specify = 4, Build = 5, Verify = 6, Close = 7;
@@ -446,8 +466,36 @@ public static class ProjectWorkflowDeriver
             s.Decision, s.OverrideCount, s.Deferred.Count, s.EnforceGlobal, s.EnforceProject,
             s.Grants, OutOfScopeCount(s), WaveProgress(currentWave, approved, waveStatuses, unitsById, result), coverage,
             scope.Kind == "none" ? null : new WorkflowVerification(scope.Label, EquivalenceOf(scopeUnits, unitsById),
-                AcceptanceOf(s, RelevantAssembly(s, scope), threshold, ScopeWord(scope))));
+                AcceptanceOf(s, RelevantAssembly(s, scope), threshold, ScopeWord(scope))),
+            s.ClosingReport is { } cr
+                ? new WorkflowClosingStatus(cr.Id, cr.Version, cr.GeneratedAt, cr.GeneratedBy, ClosingIsCurrent(s), cr.Complete)
+                : null);
     }
+
+    /// <summary>
+    /// W6: the checks of a wave's three gates (Specify, Build, Verify) that are still unmet — what stands between the
+    /// wave and "verified". Empty for a verified wave.
+    /// </summary>
+    public static IReadOnlyList<(string Phase, GateCheck Check)> WaveGaps(WorkflowSnapshot s, WorkflowWave w)
+    {
+        var threshold = Math.Clamp(s.ThresholdPercent, 1, 100);
+        var byId = s.Units.GroupBy(u => u.Id).ToDictionary(g => g.Key, g => g.First());
+        var scope = new WorkflowScope("wave", $"wave {w.Number}", w.Number, w.Id, w.UnitIds.Count);
+        if (w.UnitIds.Count == 0) return Array.Empty<(string, GateCheck)>();
+        return SpecifyPhase(s, scope, w.UnitIds, byId).Item1.Checks.Select(c => ("Specify", c))
+            .Concat(BuildPhase(s, scope, w.UnitIds, byId, threshold).Item1.Checks.Select(c => ("Build", c)))
+            .Concat(VerifyChecks(s, LatestAssemblyOf(s, w.Id), w.UnitIds, byId, threshold, $"for wave {w.Number}").Select(c => ("Verify", c)))
+            .Where(x => x.Item2.Required && !x.Item2.Met)
+            .ToList();
+    }
+
+    /// <summary>The assembly the Verify gate reads for a wave: the latest one asked for it.</summary>
+    public static WorkflowAssembly? LatestAssemblyOf(WorkflowSnapshot s, Guid waveId) =>
+        s.Assemblies.Where(a => a.WaveId == waveId).OrderByDescending(a => a.CreatedAt).FirstOrDefault();
+
+    /// <summary>W6: the stored closing report was generated from the data the project has now.</summary>
+    public static bool ClosingIsCurrent(WorkflowSnapshot s) =>
+        s.ClosingReport is { } r && string.Equals(r.Fingerprint, ClosingFingerprint.Of(s), StringComparison.Ordinal);
 
     // ── W4: context coverage (reported, never gating) ───────────────────
 
@@ -893,21 +941,46 @@ public static class ProjectWorkflowDeriver
         $"The assembled application {scopeWord} builds and passes at least {threshold}% of its tests; acceptance tests pass for at least {threshold}% of the requirements it covers "
         + "(requirements no code unit covers are reported, not blocking); every code unit that has an equivalence check has been compared with the source, and equivalence differences are reviewed.";
 
+    public const string AllWavesVerifiedLabel = "Every wave verified";
+    public const string ClosingReportLabel = "Closing report generated";
+    public const string ClosingCurrentLabel = "Closing report matches the project's current data";
+
+    /// <summary>The sentence that generates the closing report (the stepper's button, the chip, the mock router).</summary>
+    public const string GenerateClosingSentence = "Generate the closing report";
+    public const string ShowClosingSentence = "Show the closing report";
+
+    /// <summary>
+    /// W6: Close is met when every wave of the approved plan is verified AND a closing report exists for the data the
+    /// project has now. A report generated earlier (or before the waves were verified) goes out of date with the first
+    /// change.
+    /// </summary>
     private static (WorkflowGate, bool, WorkflowNextAction?) ClosePhase(
         WorkflowSnapshot s, WorkflowScope scope, WorkflowPlan? approved, IReadOnlyList<WorkflowWaveStatus> waves)
     {
         var allVerified = approved is not null && waves.Count > 0 && waves.All(w => w.Verified);
+        var report = s.ClosingReport;
+        var current = ClosingIsCurrent(s);
         var checks = new List<GateCheck>
         {
-            new("Every wave verified", allVerified,
+            new(AllWavesVerifiedLabel, allVerified,
                 approved is null ? "no approved plan" : $"{waves.Count(w => w.Verified)} of {waves.Count} waves verified"),
-            new("Closing report and evidence pack", false, "the platform does not generate them yet"),
+            new(ClosingReportLabel, report is not null,
+                report is null ? "no closing report yet"
+                : $"version {report.Version}, {report.GeneratedAt.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)} UTC by {report.GeneratedBy}"),
+            new(ClosingCurrentLabel, current,
+                report is null ? "not measured — there is no report to compare"
+                : current ? "nothing it reports on has changed since it was generated"
+                : $"out of date: the project's data changed after version {report.Version} was generated"),
         };
-        WorkflowNextAction? action = allVerified
-            ? new(Close, "What's the status of this programme?", "get_programme_status", new { }, null,
-                "Every wave is verified; the closing report is not generated by the platform yet.")
-            : null;
-        return (new WorkflowGate("Every wave is verified and the closing report and evidence pack are generated.", false, checks), false, action);
+        var met = allVerified && current;
+        WorkflowNextAction? action = !allVerified ? null
+            : met
+                ? new(Close, ShowClosingSentence, "get_closing_report", new { }, $"GET /api/v1/corpora/{s.CorpusId}/closing-report",
+                    $"The project is closed: every wave is verified and closing report version {report!.Version} is current.")
+                : new(Close, GenerateClosingSentence, "generate_closing_report", new { }, $"POST /api/v1/corpora/{s.CorpusId}/closing-report",
+                    report is null ? "Every wave is verified; the closing report has not been generated."
+                    : $"Closing report version {report.Version} is out of date: the project's data changed after it was generated.");
+        return (new WorkflowGate("Every wave is verified and the closing report is generated for the project's current data.", met, checks), met, action);
     }
 
     // ── helpers ─────────────────────────────────────────────────────────

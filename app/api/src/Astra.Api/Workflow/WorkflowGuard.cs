@@ -15,6 +15,7 @@ public enum WorkflowAction
     StartWorkRun,
     GenerateScaffold,
     StartAssembly,
+    GenerateClosingReport,
 }
 
 /// <param name="UnitIds">Code units (subroutine ids) the step works on; null or empty = not unit-scoped.</param>
@@ -322,6 +323,10 @@ public sealed class WorkflowGuard
                 return RequireGates(workflow, action, ProjectWorkflowDeriver.Plan, "Assemblies follow the approved plan's waves")
                     ?? CheckAssembly(snapshot, workflow, request);
 
+            case WorkflowAction.GenerateClosingReport:
+                return RequireGates(workflow, action, ProjectWorkflowDeriver.Plan, "The closing report comes at the end of the workflow")
+                    ?? CheckClose(workflow, action);
+
             default:
                 return GuardDecision.Allow(action, workflow.CurrentPhase);
         }
@@ -426,6 +431,20 @@ public sealed class WorkflowGuard
                     gap.NextAction ?? wf.NextAction, gap.Number);
         }
         return GuardDecision.Allow(action, wf.CurrentPhase);
+    }
+
+    /// <summary>W6: the closing report closes a project whose every wave is verified; earlier it is an interim report.</summary>
+    private static GuardDecision CheckClose(ProjectWorkflow wf, WorkflowAction action)
+    {
+        if (wf.Scope.Kind == "complete") return GuardDecision.Allow(action, wf.CurrentPhase, "every wave is verified");
+        var verified = wf.Waves.Count(w => w.Verified);
+        var current = wf.Scope.WaveNumber ?? 1;
+        var open = wf.Phases.FirstOrDefault(p => p.Number is >= ProjectWorkflowDeriver.Specify and <= ProjectWorkflowDeriver.Verify && !p.Gate.Met);
+        var why = open is null ? $"wave {current} is not verified" : WaveGap(open, current);
+        return new GuardDecision(false, action.ToString(), "workflow.waves_not_verified",
+            $"The closing report comes after every wave is verified: {verified} of {Plural(wf.Waves.Count, "wave")} verified ({why}). "
+            + "An override generates an interim report, which does not close the project.",
+            wf.NextAction, ProjectWorkflowDeriver.Verify);
     }
 
     private static string WaveGap(WorkflowPhase phase, int wave)

@@ -65,6 +65,27 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
   return body as T;
 }
 
+/**
+ * Fetch a file with the request's persona (and session) and hand it to the browser's save dialog; a plain link cannot
+ * carry the persona header. The server's reason is thrown when it refuses.
+ */
+export async function downloadFile(url: string, fallbackName = 'download'): Promise<void> {
+  const res = await fetch(url, { headers: { 'X-Dev-Persona': getPersona() } });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(body?.message ?? body?.error?.message ?? `Download failed (${res.status})`);
+  }
+  const name = /filename="?([^";]+)"?/.exec(res.headers.get('Content-Disposition') ?? '')?.[1] ?? fallbackName;
+  const href = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = href;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(href);
+}
+
 /** The stored bytes of an artefact (audio plays from here; the server honours Range requests). */
 export const artefactContentUrl = (fileId: string) => `${API_BASE}/api/v1/artefacts/${fileId}/content`;
 

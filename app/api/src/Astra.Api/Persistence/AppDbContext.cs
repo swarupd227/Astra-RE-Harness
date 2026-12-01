@@ -39,6 +39,7 @@ public sealed class AppDbContext : DbContext
     public DbSet<WorkflowDeferral> WorkflowDeferrals => Set<WorkflowDeferral>();
     public DbSet<EquivalenceReview> EquivalenceReviews => Set<EquivalenceReview>();
     public DbSet<WorkflowOverrideGrant> WorkflowOverrideGrants => Set<WorkflowOverrideGrant>();
+    public DbSet<ClosingReportRecord> ClosingReports => Set<ClosingReportRecord>();
     public DbSet<PlatformConfig> PlatformConfigs => Set<PlatformConfig>();
     public DbSet<GoldenDatasetEntry> GoldenDatasetEntries => Set<GoldenDatasetEntry>();
     public DbSet<GoldenDatasetRun> GoldenDatasetRuns => Set<GoldenDatasetRun>();
@@ -763,6 +764,25 @@ public sealed class AppDbContext : DbContext
             b.Property(x => x.RevokedAt).HasColumnName("revoked_at");
             b.Property(x => x.RevokedBy).HasColumnName("revoked_by").HasMaxLength(160);
             b.HasIndex(x => x.CorpusId);
+        });
+        // W6: generated closing reports, one row per version.
+        modelBuilder.Entity<ClosingReportRecord>(b =>
+        {
+            b.ToTable("closing_reports");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.Id).HasColumnName("id");
+            b.Property(x => x.CorpusId).HasColumnName("corpus_id");
+            b.Property(x => x.Version).HasColumnName("version");
+            b.Property(x => x.SourceVersionId).HasColumnName("source_version_id");
+            b.Property(x => x.Complete).HasColumnName("complete");
+            b.Property(x => x.Fingerprint).HasColumnName("fingerprint").HasMaxLength(64).IsRequired();
+            b.Property(x => x.Summary).HasColumnName("summary").IsRequired();
+            b.Property(x => x.ReportJson).HasColumnName("report_json").IsRequired();
+            b.Property(x => x.Markdown).HasColumnName("markdown").IsRequired();
+            b.Property(x => x.GeneratedBy).HasColumnName("generated_by").HasMaxLength(160).IsRequired();
+            b.Property(x => x.GeneratedByPersona).HasColumnName("generated_by_persona").HasMaxLength(32).IsRequired();
+            b.Property(x => x.GeneratedAt).HasColumnName("generated_at");
+            b.HasIndex(x => new { x.CorpusId, x.Version }).IsUnique();
         });
         modelBuilder.Entity<SpecFollow>(b =>
         {

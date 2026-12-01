@@ -18,6 +18,7 @@ import {
   ListTree,
   Package,
   Route,
+  ScrollText,
   ShieldCheck,
   Waves,
   Workflow,
@@ -50,6 +51,7 @@ const KINDS: Record<string, KindMeta> = {
   qualityRollup: { label: 'Quality report', icon: ShieldCheck },
   qualityTriage: { label: 'Quality findings explained', icon: ShieldCheck },
   workflow: { label: 'Project workflow', icon: Route },
+  closingReport: { label: 'Closing report', icon: ScrollText },
 };
 
 export function artifactKindLabel(kind: string): string {
@@ -110,6 +112,8 @@ export function artifactTitle(artifact: Artifact): string {
       return str(p.routine) ? `Quality findings explained · ${str(p.routine)}` : 'Quality findings explained';
     case 'workflow':
       return str(p.corpusName) ? `Workflow · ${str(p.corpusName)}` : 'Project workflow';
+    case 'closingReport':
+      return str(p.project) ? `Closing report · ${str(p.project)}` : 'Closing report';
     default:
       return artifact.kind;
   }
@@ -167,6 +171,7 @@ export function artifactLink(artifact: Artifact): { label: string; href: string 
       return href ? { label: 'Open documentation', href } : null;
     }
     case 'workflow':
+    case 'closingReport':
       return ref ? { label: 'Open project', href: `/projects/${ref}` } : null;
     default:
       return null;

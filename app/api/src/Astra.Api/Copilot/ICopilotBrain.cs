@@ -272,6 +272,8 @@ public sealed class MockCopilotBrain : ICopilotBrain
         "run_acceptance_tests" => "preparing the acceptance tests",
         "grant_workflow_override" => "preparing the standing override",
         "revoke_workflow_override" => "preparing to revoke the override",
+        "generate_closing_report" => "preparing the closing report",
+        "get_closing_report" => "reading the closing report",
         _ => "working on it",
     };
 
@@ -310,6 +312,7 @@ public sealed class MockCopilotBrain : ICopilotBrain
         if (Regex.IsMatch(t, @"\b(sign|accept and sign)\b.*\b(all|every|everything|them all)\b|\bbulk sign")
             && !Regex.IsMatch(t, @"\bclaims? in the spec for\b"))
             return ("sign_all_in_review", new { });
+        if (RouteClosing(t) is { } closing) return closing;
         if (RouteDecision(t, text) is { } decision) return decision;
         if (RouteEquivalenceReview(t, text) is { } review) return review;
         if (RouteVerification(t) is { } verification) return verification;
@@ -380,6 +383,9 @@ public sealed class MockCopilotBrain : ICopilotBrain
             var cm = Regex.Match(text, @"\b([A-Za-z]{1,3}-\d+)\b");
             return ("explain_claim", new { claimId = cm.Success ? cm.Groups[1].Value.ToUpperInvariant() : "", subroutineId = name ?? "" });
         }
+        // "Generate the requirements pack": the docs run's four requirement stages, which no default run includes.
+        if (Regex.IsMatch(t, @"\b(generate|write|produce|create)\b.*\brequirements( pack)?\b"))
+            return ("generate_docs", new { stages = new[] { "capability-map", "process-flow", "functional-requirement", "nfr" } });
         // "Generate the module docs and glossary": the docs run (the workflow's Understand step), not a docs search.
         if (Regex.IsMatch(t, @"\b(generate|write|produce|create)\b.*\b(docs|documentation|glossary|module pages)\b"))
         {
@@ -507,6 +513,22 @@ public sealed class MockCopilotBrain : ICopilotBrain
             || Regex.IsMatch(t, @"\b(run|check|measure|compare)\b.*\bequivalen(ce|t)\b.*\b(wave|every code unit|all (the )?(code )?units)\b"))
             return ("verify_wave", new { wave, rerun = Regex.IsMatch(t, @"\bagain\b|\bre-?run\b|\bre-?verify\b|\bfrom scratch\b") });
         return null;
+    }
+
+    /// <summary>
+    /// W6: "Generate the closing report", "Close the project" (an Admin writes it) and "Show the closing report", "Is
+    /// the closing report current?", "Download the evidence pack" (anyone reads it).
+    /// </summary>
+    internal static (string Tool, object Input)? RouteClosing(string t)
+    {
+        var report = Regex.IsMatch(t, @"\bclosing report\b|\bclose[- ]?out report\b|\bevidence pack\b");
+        if (!report && !Regex.IsMatch(t, @"^\s*(please\s+)?close\s+(out\s+)?(this|the)\s+(project|programme|program)\b")) return null;
+        if (report && !Regex.IsMatch(t, @"^\s*(please\s+)?(re-?)?(generate|write|produce|create|make|build|update|refresh|regenerate)\b"))
+        {
+            var version = Regex.Match(t, @"\bversion\s+(\d+)\b").Groups[1].Value;
+            return ("get_closing_report", new { version = version.Length > 0 ? int.Parse(version) : (int?)null });
+        }
+        return ("generate_closing_report", new { });
     }
 
     /// <summary>"What's next for this project?", "show the workflow", "which phase are we in": the guided workflow.</summary>

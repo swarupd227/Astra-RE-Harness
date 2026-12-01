@@ -20,6 +20,7 @@ namespace Astra.Api.Export;
 ///   dependency-graph/dependency-graph.json     — same shape as GET /corpora/{id}/dependency-graph
 ///   migration-plan/migration-plan.json         — same shape as GET /corpora/{id}/migration-plan
 ///   pattern-analysis/pattern-analysis.json     — same shape as GET /corpora/{id}/pattern-clusters
+///   closing-report/                            — the latest closing report and its evidence (W6), as generated
 ///
 /// With includeSources=true (heavyweight — blob-backed):
 ///   sources/{relativePath}                     — original source tree, latest version
@@ -131,6 +132,15 @@ public sealed class ProjectExportService
                     clusters = clusters.Select(PatternAnalysisEndpoints.RenderCluster),
                 });
                 contents["patternAnalysis"] = new { state = latestRun.State, clusterCount = clusters.Count };
+            }
+
+            // ── Closing report (latest version): the report and its evidence files, as stored ──
+            var closing = await _db.ClosingReports.AsNoTracking()
+                .Where(r => r.CorpusId == corpusId).OrderByDescending(r => r.Version).FirstOrDefaultAsync(ct);
+            if (closing is not null && Workflow.ClosingReportService.Read(closing.ReportJson) is { } closingReport)
+            {
+                Workflow.ClosingReportService.WriteInto(zip, "closing-report/", closing, closingReport);
+                contents["closingReport"] = new { version = closing.Version, complete = closing.Complete, generatedAt = closing.GeneratedAt };
             }
 
             // ── Heavyweight blob-backed artifacts ──

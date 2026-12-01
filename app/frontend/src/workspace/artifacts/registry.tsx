@@ -21,6 +21,7 @@ import { AssemblyCard } from './AssemblyCard';
 import { QualityReportCard, QualityRollupCard } from './QualityReportCard';
 import { QualityTriageCard } from './QualityTriageCard';
 import { WorkflowCard } from './WorkflowCard';
+import { ClosingReportCard } from './ClosingReportCard';
 
 export type ArtifactSize = 'card' | 'pane';
 
@@ -89,6 +90,8 @@ export function renderArtifact(artifact: Artifact, opts: RenderOptions): ReactNo
       return <AssemblyCard artifact={a} size={size} onIntent={onIntent} />;
     case 'workflow':
       return <WorkflowCard artifact={a} size={size} onIntent={onIntent} />;
+    case 'closingReport':
+      return <ClosingReportCard artifact={a} size={size} onIntent={onIntent} />;
     default: {
       const fallback: Artifact = {
         kind: 'text',
