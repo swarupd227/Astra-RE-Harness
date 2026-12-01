@@ -1,0 +1,17 @@
+# Runs the API's unit tests (and builds the faithful VB6 archetype) on Azure compute, so verification never waits on
+# a developer machine:
+#   az acr build --registry astraharnessacr -f Dockerfile.test --no-push \
+#     --build-arg TEST_FILTER="FullyQualifiedName~Vb6ProjectSymbols,FullyQualifiedName~AutoFix" ./api
+# TEST_FILTER takes commas instead of '|' (a '|' does not survive az.cmd on Windows); empty runs the whole suite.
+# The build fails when a test fails; the log shows the summary. No image is pushed.
+ARG DOTNET_VERSION=10.0
+FROM mcr.microsoft.com/dotnet/sdk:${DOTNET_VERSION}
+WORKDIR /repo
+COPY . .
+ARG TEST_FILTER=""
+RUN if [ -n "$TEST_FILTER" ]; then \
+      dotnet test tests/Astra.Api.Tests --filter "$(echo "$TEST_FILTER" | tr ',' '|')" --logger "console;verbosity=minimal"; \
+    else \
+      dotnet test tests/Astra.Api.Tests --logger "console;verbosity=minimal"; \
+    fi
+RUN dotnet build src/Astra.Api/Llm/Archetypes/dotnet10-faithful/faithful-vb6-unit/Faithful.Unit.csproj -nologo -v q
