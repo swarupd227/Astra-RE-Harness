@@ -6,6 +6,7 @@ import {
   FileText,
   Gauge,
   GitMerge,
+  KeyRound,
   Languages,
   ShieldCheck,
   SlidersHorizontal,
@@ -76,6 +77,14 @@ const tiles: Tile[] = [
     description:
       'Who-can-do-what matrix across the Engineer, SME, Observer, and Admin personas — grouped by Pipeline / Review / Audit / Platform.',
     icon: Users,
+    status: 'live',
+  },
+  {
+    to: '/platform/tokens',
+    title: 'Automation tokens',
+    description:
+      'Tokens an Admin issues so scripts and agents can call the platform without a password: chosen roles (never Admin), an expiry, revocable, last use shown.',
+    icon: KeyRound,
     status: 'live',
   },
   {

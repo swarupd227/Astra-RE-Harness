@@ -17,6 +17,29 @@ public sealed class AppUser
     public DateTimeOffset CreatedAt { get; set; }
 }
 
+/// <summary>
+/// An automation token an Admin issues so a script or agent can call the API in password mode without a password.
+/// Only the SHA-256 of the token is stored; its value is shown once, at creation. It acts only as the personas it was
+/// given (never Admin), expires, and can be revoked (kept, never deleted).
+/// </summary>
+public sealed class ApiToken
+{
+    public Guid Id { get; set; }
+    public string Name { get; set; } = "";
+    /// <summary>The first characters of the token, so a person can tell tokens apart without the secret.</summary>
+    public string Prefix { get; set; } = "";
+    public string TokenHash { get; set; } = "";
+    /// <summary>Comma-separated personas the token may act as, e.g. "engineer,sme".</summary>
+    public string Personas { get; set; } = "observer";
+    public Guid CreatedByUserId { get; set; }
+    public string CreatedBy { get; set; } = "";
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset ExpiresAt { get; set; }
+    public DateTimeOffset? LastUsedAt { get; set; }
+    public DateTimeOffset? RevokedAt { get; set; }
+    public string? RevokedBy { get; set; }
+}
+
 /// <summary>A signed-in session. Only the SHA-256 of the bearer token is stored.</summary>
 public sealed class AppSession
 {

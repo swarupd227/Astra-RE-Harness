@@ -86,6 +86,11 @@ public sealed class AuthService
     public async Task<SignedInUser?> ValidateAsync(string? token, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(token)) return null;
+        // An Admin-issued automation token stands in for a signed-in session, limited to its personas.
+        if (ApiTokenService.LooksLikeToken(token))
+        {
+            return await new ApiTokenService(_db).ValidateAsync(token, ct);
+        }
         var hash = SessionTokens.Hash(token);
         var now = DateTimeOffset.UtcNow;
         var user = await (from s in _db.AppSessions.AsNoTracking()

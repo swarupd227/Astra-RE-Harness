@@ -43,6 +43,7 @@ import { LanguagesPage } from '@/pages/LanguagesPage';
 import { RolesPage } from '@/pages/RolesPage';
 import { ValidationPolicyPage } from '@/pages/ValidationPolicyPage';
 import { LlmSettingsPage } from '@/pages/LlmSettingsPage';
+import { AccessTokensPage } from '@/pages/AccessTokensPage';
 import { SignatureHealthPage } from '@/pages/SignatureHealthPage';
 import { NotFoundPage } from '@/pages/NotFoundPage';
 import { DocsPage } from '@/pages/DocsPage';
@@ -187,6 +188,7 @@ export function App() {
             <Route path="/platform/roles" element={<RolesPage />} />
             <Route path="/platform/validation" element={<ValidationPolicyPage />} />
             <Route path="/platform/llm" element={<LlmSettingsPage />} />
+            <Route path="/platform/tokens" element={<AccessTokensPage />} />
             <Route path="/platform/signatures" element={<SignatureHealthPage />} />
             <Route path="*" element={<NotFoundPage />} />
           </Routes>

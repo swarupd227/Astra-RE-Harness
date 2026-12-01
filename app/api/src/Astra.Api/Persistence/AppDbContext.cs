@@ -17,6 +17,7 @@ public sealed class AppDbContext : DbContext
     public DbSet<ClaimSetRow> ClaimSets => Set<ClaimSetRow>();
     public DbSet<AppUser> AppUsers => Set<AppUser>();
     public DbSet<AppSession> AppSessions => Set<AppSession>();
+    public DbSet<ApiToken> ApiTokens => Set<ApiToken>();
     public DbSet<GraphEntity> GraphEntities => Set<GraphEntity>();
     public DbSet<GraphLink> GraphLinks => Set<GraphLink>();
     public DbSet<Spec> Specs => Set<Spec>();
@@ -218,6 +219,25 @@ public sealed class AppDbContext : DbContext
             b.Property(x => x.FailedAttempts).HasColumnName("failed_attempts");
             b.Property(x => x.LockedUntil).HasColumnName("locked_until");
             b.Property(x => x.CreatedAt).HasColumnName("created_at");
+        });
+
+        modelBuilder.Entity<ApiToken>(b =>
+        {
+            b.ToTable("api_tokens");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.Id).HasColumnName("id");
+            b.Property(x => x.Name).HasColumnName("name").HasMaxLength(100).IsRequired();
+            b.Property(x => x.Prefix).HasColumnName("prefix").HasMaxLength(24).IsRequired();
+            b.Property(x => x.TokenHash).HasColumnName("token_hash").HasMaxLength(64).IsRequired();
+            b.HasIndex(x => x.TokenHash).IsUnique();
+            b.Property(x => x.Personas).HasColumnName("personas").HasMaxLength(100).IsRequired();
+            b.Property(x => x.CreatedByUserId).HasColumnName("created_by_user_id");
+            b.Property(x => x.CreatedBy).HasColumnName("created_by").HasMaxLength(200).IsRequired();
+            b.Property(x => x.CreatedAt).HasColumnName("created_at");
+            b.Property(x => x.ExpiresAt).HasColumnName("expires_at");
+            b.Property(x => x.LastUsedAt).HasColumnName("last_used_at");
+            b.Property(x => x.RevokedAt).HasColumnName("revoked_at");
+            b.Property(x => x.RevokedBy).HasColumnName("revoked_by").HasMaxLength(200);
         });
 
         modelBuilder.Entity<AppSession>(b =>

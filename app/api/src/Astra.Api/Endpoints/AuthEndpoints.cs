@@ -6,6 +6,7 @@ namespace Astra.Api.Endpoints;
 
 public sealed record LoginRequest(string? Username, string? Password);
 public sealed record CreateUserRequest(string? Username, string? DisplayName, string? Personas, string? Password);
+public sealed record CreateTokenRequest(string? Name, string? Personas, int? Days);
 
 /// <summary>
 /// Sign-in (Auth:Mode=password). <c>config</c> tells the frontend whether a sign-in is needed; <c>login</c> trades a
@@ -53,8 +54,56 @@ public static class AuthEndpoints
             return Results.Ok(new { user = Shape(user) });
         });
 
+        // ── Automation tokens (Admin, signed in with a password) ──────────
+        app.MapGet("/api/v1/auth/tokens", async (DevPersonaContext actor, ApiTokenService tokens, CancellationToken ct) =>
+        {
+            if (actor.Persona != Persona.Admin)
+                return Results.Json(new { error = new { code = "auth.admin_required", message = "Only an Admin sees automation tokens." } }, statusCode: 403);
+            var now = DateTimeOffset.UtcNow;
+            return Results.Ok(new { tokens = (await tokens.ListAsync(ct)).Select(t => ShapeToken(t, now)) });
+        });
+
+        app.MapPost("/api/v1/auth/tokens", async (CreateTokenRequest body, HttpContext http, DevPersonaContext actor, ApiTokenService tokens,
+            IAuditLogger audit, CancellationToken ct) =>
+        {
+            if (actor.Persona != Persona.Admin)
+                return Results.Json(new { error = new { code = "auth.admin_required", message = "Only an Admin issues automation tokens." } }, statusCode: 403);
+            var (issued, error) = await tokens.IssueAsync(http.Items["user"] as SignedInUser, body.Name, body.Personas, body.Days ?? 30, ct);
+            if (issued is null) return Results.BadRequest(new { error = new { code = "auth.token_invalid", message = error } });
+            await audit.LogAsync("auth.token_issued", "api_token", issued.Token.Id, actor,
+                new { name = issued.Token.Name, prefix = issued.Token.Prefix, personas = issued.Token.Personas, expiresAt = issued.Token.ExpiresAt }, http, ct);
+            // The only time the value leaves the server.
+            return Results.Ok(new { token = issued.Value, shownOnce = true, details = ShapeToken(issued.Token, DateTimeOffset.UtcNow) });
+        });
+
+        app.MapPost("/api/v1/auth/tokens/{id:guid}/revoke", async (Guid id, DevPersonaContext actor, ApiTokenService tokens,
+            IAuditLogger audit, HttpContext http, CancellationToken ct) =>
+        {
+            if (actor.Persona != Persona.Admin)
+                return Results.Json(new { error = new { code = "auth.admin_required", message = "Only an Admin revokes automation tokens." } }, statusCode: 403);
+            var t = await tokens.RevokeAsync(id, actor.DisplayName, ct);
+            if (t is null) return Results.NotFound(new { error = new { code = "auth.token_not_found" } });
+            await audit.LogAsync("auth.token_revoked", "api_token", t.Id, actor, new { name = t.Name, prefix = t.Prefix }, http, ct);
+            return Results.Ok(new { token = ShapeToken(t, DateTimeOffset.UtcNow) });
+        });
+
         return app;
     }
+
+    private static object ShapeToken(Astra.Api.Persistence.Entities.ApiToken t, DateTimeOffset now) => new
+    {
+        id = t.Id,
+        name = t.Name,
+        prefix = t.Prefix,
+        personas = AuthService.ParsePersonas(t.Personas).Select(p => p.ToString().ToLowerInvariant()).ToArray(),
+        createdBy = t.CreatedBy,
+        createdAt = t.CreatedAt,
+        expiresAt = t.ExpiresAt,
+        lastUsedAt = t.LastUsedAt,
+        revokedAt = t.RevokedAt,
+        revokedBy = t.RevokedBy,
+        state = t.RevokedAt is not null ? "revoked" : t.ExpiresAt <= now ? "expired" : "active",
+    };
 
     private static object Shape(SignedInUser u) => new
     {

@@ -95,6 +95,7 @@ else
 builder.Services.Configure<DevPersonaOptions>(builder.Configuration.GetSection("Auth"));
 builder.Services.AddScoped<DevPersonaContext>();
 builder.Services.AddScoped<Astra.Api.Auth.AuthService>();
+builder.Services.AddScoped<Astra.Api.Auth.ApiTokenService>();
 
 // ─── Seed pipeline ────────────────────────────────────────────────────
 builder.Services.AddScoped<ConsumeRollSeed>();
@@ -651,6 +652,24 @@ using (var scope = app.Services.CreateScope())
                 token_hash  varchar(64)  NOT NULL UNIQUE,
                 created_at  timestamptz  NOT NULL DEFAULT now(),
                 expires_at  timestamptz  NOT NULL
+            );
+            """);
+        // Automation tokens: an Admin issues one so a script or agent can call the API in password mode without a
+        // password. Only the SHA-256 is stored; revoked tokens are kept.
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS api_tokens (
+                id                  uuid          PRIMARY KEY,
+                name                varchar(100)  NOT NULL,
+                prefix              varchar(24)   NOT NULL,
+                token_hash          varchar(64)   NOT NULL UNIQUE,
+                personas            varchar(100)  NOT NULL,
+                created_by_user_id  uuid          NOT NULL,
+                created_by          varchar(200)  NOT NULL,
+                created_at          timestamptz   NOT NULL DEFAULT now(),
+                expires_at          timestamptz   NOT NULL,
+                last_used_at        timestamptz   NULL,
+                revoked_at          timestamptz   NULL,
+                revoked_by          varchar(200)  NULL
             );
             """);
 

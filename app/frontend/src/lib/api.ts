@@ -1211,6 +1211,21 @@ export type LlmModelsInUse = {
   }[];
 };
 
+/** An automation token as the API lists it: never its value. */
+export type AccessToken = {
+  id: string;
+  name: string;
+  prefix: string;
+  personas: string[];
+  createdBy: string;
+  createdAt: string;
+  expiresAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  revokedBy: string | null;
+  state: 'active' | 'expired' | 'revoked';
+};
+
 export type LlmTestResult = {
   ok: boolean;
   latencyMs: number;
@@ -1235,6 +1250,15 @@ export const api = {
     }),
   clearLlmKey: () => apiFetch<LlmSettings>('/api/v1/settings/llm/key', { method: 'DELETE' }),
   testLlmConnection: () => apiFetch<LlmTestResult>('/api/v1/settings/llm/test', { method: 'POST' }),
+  // Automation tokens (password mode): an Admin issues them for scripts and agents; the value is returned once.
+  listAccessTokens: () => apiFetch<{ tokens: AccessToken[] }>('/api/v1/auth/tokens'),
+  createAccessToken: (name: string, personas: string[], days: number) =>
+    apiFetch<{ token: string; shownOnce: boolean; details: AccessToken }>('/api/v1/auth/tokens', {
+      method: 'POST',
+      body: JSON.stringify({ name, personas: personas.join(','), days }),
+    }),
+  revokeAccessToken: (id: string) =>
+    apiFetch<{ token: AccessToken }>(`/api/v1/auth/tokens/${id}/revoke`, { method: 'POST' }),
   /** Test Azure AI Foundry before switching to it: nothing changes. */
   testFoundryRoute: (endpoint: string) =>
     apiFetch<LlmTestResult>(`/api/v1/settings/llm/test?route=foundry&endpoint=${encodeURIComponent(endpoint)}`, { method: 'POST' }),
