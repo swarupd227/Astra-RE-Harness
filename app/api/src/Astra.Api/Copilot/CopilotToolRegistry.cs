@@ -313,6 +313,20 @@ public sealed partial class CopilotToolRegistry
         });
         _tools.Add(new CopilotTool
         {
+            Name = "revise_spec",
+            Agent = "spec",
+            Mutating = true,
+            AllowedPersonas = new[] { Persona.Sme, Persona.Admin },
+            Description = "Re-open a spec that is in review or signed so it can be extracted again (a corrected prompt, a claim that names another routine's work). The spec as it stands, its signature and its claim reviews are archived; the spec goes back to draft and must be reviewed and signed again. Generated code is kept until new code is generated. SME or Admin; needs a reason.",
+            InputSchema = Obj(
+                ("specId", Str("Spec id.")),
+                ("subroutineId", Str("Routine id or exact name (alternative).")),
+                ("reason", Str("Why the spec is revised (at least 20 characters)."))),
+            Describe = async (input, ctx) => $"revise the spec for `{(await ResolveSpecAsync(input, ctx))?.Subroutine?.Name ?? "the code unit"}`: archive it with its signature and re-open it for extraction (it must be signed again)",
+            Execute = ReviseSpecAsync,
+        });
+        _tools.Add(new CopilotTool
+        {
             Name = "generate_scaffold",
             Agent = "migration",
             Mutating = true,
@@ -1166,6 +1180,25 @@ public sealed partial class CopilotToolRegistry
             keyId = outcome.Signature.SignatureKeyId,
             spec = payload,
         }, $"signed {fresh.Subroutine?.Name}", artifact);
+    }
+
+    private static async Task<ToolResult> ReviseSpecAsync(JsonElement input, ToolContext ctx)
+    {
+        var spec = await ResolveSpecAsync(input, ctx);
+        if (spec is null) return NoSpec(input);
+        var reason = input.TryGetProperty("reason", out var r) && r.ValueKind == JsonValueKind.String ? r.GetString() : null;
+        var svc = ctx.Services.GetRequiredService<SpecReviewService>();
+        var (outcome, error) = await svc.ReviseAsync(spec.Id, reason, ctx.Actor, null, ctx.Ct);
+        if (error is not null) return ToolResult.Failure(error.Code, error.Message, error.Details);
+        return ToolResult.Success(new
+        {
+            revised = true,
+            specId = outcome!.SpecId,
+            revision = outcome.Revision,
+            fromState = outcome.FromState,
+            state = "DRAFT",
+            next = "extract the routine again, review its claims and sign it",
+        }, $"revised {spec.Subroutine?.Name} (revision {outcome.Revision}); it is a draft again");
     }
 
     private static async Task<ToolResult> GenerateScaffoldAsync(JsonElement input, ToolContext ctx)

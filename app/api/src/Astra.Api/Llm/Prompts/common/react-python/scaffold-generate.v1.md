@@ -250,6 +250,13 @@ Rules:
     reimplemented for it, and no test asserts a workbook cell value it does
     not compute. Formulas the workbook computes belong to the routine whose
     spec claims them, or stay in the workbook.
+24. **A number turned into text keeps the source's text.** VB's `Str$`,
+    `CStr` and `Trim$(Str$(…))` write a whole number with no decimals
+    (`1500`, `0`, `-3`) and a fraction with only the digits it has (`0.5`,
+    `12.75`); Python's `str(1500.0)` writes `1500.0`. Where the routine
+    returns or sends a number as text, write it as the source does — whole
+    values without `.0` — and add one test with a whole value, one with
+    zero and one with a fraction.
 Output schema — emit a single JSON object with no surrounding prose:
 ```json
 {

@@ -221,6 +221,39 @@ public class WorkbookEquivalenceTests
     }
 
     [Fact]
+    public void A_form_must_enter_every_contract_field_and_a_default_alone_does_not_count()
+    {
+        var spec = JsonDocument.Parse("""
+            {"workbook_cell_contracts":[{"id":"WCC-1",
+              "inputs":[{"field":"trip_cost","sheet":"S","cell":"C5","type":"number"},{"field":"departure_month","sheet":"S","cell":"C7","type":"choice","allowed":["July"]}],
+              "selections":[{"field":"coverages","sheet":"Cov","range":"D6:D58","id_from":"row - 1"}],
+              "outputs":[{"field":"api_premium","sheet":"S","cell":"F17","computed_by":"service"}]}]}
+            """).RootElement;
+        const string withoutList = """
+            const initial = { trip_cost: 6666, departure_month: 'July', coverages: [] };
+            <input value={input.trip_cost} onChange={(e) => setInput({ ...input, trip_cost: Number(e.target.value) })} />
+            <select value={input.departure_month} onChange={(e) => setInput({ ...input, departure_month: e.target.value })} />
+            """;
+        var problem = WorkbookContract.FormProblem(spec, new[] { ("frontend/src/PremiumForm.tsx", withoutList) });
+        Assert.NotNull(problem);
+        Assert.Contains("coverages", problem);
+        Assert.DoesNotContain("trip_cost", problem);
+
+        const string withList = withoutList + """
+            {items.map(i => <input type="checkbox" checked={input.coverages.includes(i.id)} onChange={() => toggle(i.id)} />)}
+            """;
+        Assert.Null(WorkbookContract.FormProblem(spec, new[] { ("frontend/src/PremiumForm.tsx", withList) }));
+        // A test file that mentions the field does not make the form complete; camelCase binding counts.
+        Assert.NotNull(WorkbookContract.FormProblem(spec, new[] { ("frontend/src/PremiumForm.tsx", withoutList), ("frontend/src/PremiumForm.test.tsx", withList) }));
+        Assert.Null(WorkbookContract.FormProblem(spec, new[] { ("frontend/src/F.tsx", "<i value={s.tripCost}/><i value={s.departureMonth}/><i checked={s.coverages.has(1)}/>") }));
+        // No contract to compare, or no form: nothing to check.
+        Assert.Null(WorkbookContract.FormProblem(JsonDocument.Parse("{}").RootElement, new[] { ("frontend/src/F.tsx", "") }));
+        Assert.Null(WorkbookContract.FormProblem(spec, Array.Empty<(string, string)>()));
+        var digest = GateFailureDigest.Parse("COMPILE", "=== cell contract form ===\nerror WCC002: " + problem + "\n");
+        Assert.Equal("WCC002", Assert.Single(digest.Errors).Code);
+    }
+
+    [Fact]
     public void A_contract_with_inputs_only_has_nothing_to_compare_and_asks_for_no_entry_point()
     {
         // A helper's claim listing the cells its caller passes it: no output, no outside request.

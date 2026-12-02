@@ -27,6 +27,7 @@ public sealed class ReactPythonAssembler : IModuleAssembler
     private static readonly Regex ImportApp = new(@"(?m)^(?<i>[ \t]*)import[ \t]+(?<m>app|tests)\.", RegexOptions.Compiled);
     private static readonly Regex QuotedApp = new(@"(?<q>['""])(?<m>app|tests)\.", RegexOptions.Compiled);
     private static readonly Regex ApiUrl = new(@"(?<q>['""`])/api(?=[/'""`?$])", RegexOptions.Compiled);
+    private static readonly Regex PageTitle = new(@"<title>[\s\S]*?</title>", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex Requirement = new(@"^\s*(?<name>[A-Za-z0-9_.\-\[\]]+)\s*(?<op>==|>=|~=)?\s*(?<ver>[^\s;#]*)", RegexOptions.Compiled);
 
     public AssembledModule Assemble(IReadOnlyList<UnitPackage> units, AssemblyOptions options)
@@ -112,6 +113,9 @@ public sealed class ReactPythonAssembler : IModuleAssembler
         {
             foreach (var f in new[] { "frontend/tsconfig.json", "frontend/jest.config.cjs", "frontend/index.html" })
                 if (first.Files.TryGetValue(f, out var c)) files[f] = c;
+            // The page is the application, not its first unit: the browser tab names the application.
+            if (files.TryGetValue("frontend/index.html", out var index))
+                files["frontend/index.html"] = PageTitle.Replace(index, $"<title>{System.Net.WebUtility.HtmlEncode(options.ModuleName)}</title>", 1);
             files["frontend/package.json"] = MergePackageJson(packages.Count > 0 ? packages : new() { (first.UnitName, first.Files["frontend/package.json"]) }, slug, options.ModuleName, conflicts);
             if (first.Files.TryGetValue("frontend/src/styles.css", out var css)) files["frontend/src/styles.css"] = css;
             files["frontend/vite.config.ts"] =

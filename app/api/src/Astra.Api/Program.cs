@@ -635,6 +635,22 @@ using (var scope = app.Services.CreateScope())
 
         // Sign-in (Auth:Mode=password): people and their sessions. Only password and token hashes are stored.
         await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS spec_revisions (
+                id                  uuid          PRIMARY KEY,
+                spec_id             uuid          NOT NULL,
+                subroutine_id       uuid          NOT NULL,
+                revision            integer       NOT NULL,
+                spec_json           jsonb         NOT NULL,
+                spec_state          varchar(32)   NOT NULL,
+                signature_json      text          NULL,
+                claim_reviews_json  text          NOT NULL DEFAULT '[]',
+                reason              text          NOT NULL,
+                revised_by          varchar(200)  NOT NULL,
+                revised_at          timestamptz   NOT NULL DEFAULT now(),
+                UNIQUE (spec_id, revision)
+            );
+            """);
+        await db.Database.ExecuteSqlRawAsync("""
             CREATE TABLE IF NOT EXISTS app_users (
                 id               uuid          PRIMARY KEY,
                 username         varchar(64)   NOT NULL UNIQUE,

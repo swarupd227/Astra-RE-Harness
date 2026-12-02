@@ -466,10 +466,17 @@ public sealed class CompileValidator
             var entryProblem = specJson is null ? null : WorkbookEquivalence.WorkbookContract.EntryPointProblem(specJson.RootElement,
                 rel => File.Exists(Path.Combine(tempDir, rel)) ? File.ReadAllText(Path.Combine(tempDir, rel)) : null);
             if (entryProblem is not null && pyExit == 0) pyExit = 2;
+            // …and a form that can enter every value the contract's request needs.
+            var formProblem = specJson is null || !Directory.Exists(Path.Combine(frontendDir, "src")) ? null
+                : WorkbookEquivalence.WorkbookContract.FormProblem(specJson.RootElement,
+                    Directory.EnumerateFiles(Path.Combine(frontendDir, "src"), "*.tsx", SearchOption.AllDirectories)
+                        .Select(p => ("frontend/" + Path.GetRelativePath(frontendDir, p).Replace('\\', '/'), File.ReadAllText(p))));
+            if (formProblem is not null && npmExit == 0) npmExit = 2;
 
             var combinedLogText = new StringBuilder()
                 // "error WCC001: …" so the repair digest (GateFailureDigest.BareError) hands it to the regeneration.
                 .AppendLine(entryProblem is null ? "" : "=== cell contract entry point ===\nerror WCC001: " + entryProblem + "\n")
+                .AppendLine(formProblem is null ? "" : "=== cell contract form ===\nerror WCC002: " + formProblem + "\n")
                 .AppendLine("=== backend (pip install + compileall + import every module) ===").AppendLine(pyLog).AppendLine()
                 .AppendLine("=== frontend (npm install + tsc + vite build) ===").AppendLine(npmLog)
                 .ToString();

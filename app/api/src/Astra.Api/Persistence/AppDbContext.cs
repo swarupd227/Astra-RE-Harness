@@ -24,6 +24,7 @@ public sealed class AppDbContext : DbContext
     public DbSet<LlmCall> LlmCalls => Set<LlmCall>();
     public DbSet<ClaimReview> ClaimReviews => Set<ClaimReview>();
     public DbSet<Signature> Signatures => Set<Signature>();
+    public DbSet<SpecRevision> SpecRevisions => Set<SpecRevision>();
     public DbSet<SigningKey> SigningKeys => Set<SigningKey>();
     public DbSet<AuditEvent> AuditEvents => Set<AuditEvent>();
     public DbSet<Scaffold> Scaffolds => Set<Scaffold>();
@@ -239,6 +240,24 @@ public sealed class AppDbContext : DbContext
             b.Property(x => x.LastUsedAt).HasColumnName("last_used_at");
             b.Property(x => x.RevokedAt).HasColumnName("revoked_at");
             b.Property(x => x.RevokedBy).HasColumnName("revoked_by").HasMaxLength(200);
+        });
+
+        modelBuilder.Entity<SpecRevision>(b =>
+        {
+            b.ToTable("spec_revisions");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.Id).HasColumnName("id");
+            b.Property(x => x.SpecId).HasColumnName("spec_id");
+            b.Property(x => x.SubroutineId).HasColumnName("subroutine_id");
+            b.Property(x => x.Revision).HasColumnName("revision");
+            b.Property(x => x.SpecJson).HasColumnName("spec_json").HasColumnType("jsonb").IsRequired();
+            b.Property(x => x.SpecState).HasColumnName("spec_state").HasMaxLength(32).IsRequired();
+            b.Property(x => x.SignatureJson).HasColumnName("signature_json");
+            b.Property(x => x.ClaimReviewsJson).HasColumnName("claim_reviews_json").IsRequired();
+            b.Property(x => x.Reason).HasColumnName("reason").IsRequired();
+            b.Property(x => x.RevisedBy).HasColumnName("revised_by").HasMaxLength(200).IsRequired();
+            b.Property(x => x.RevisedAt).HasColumnName("revised_at");
+            b.HasIndex(x => new { x.SpecId, x.Revision }).IsUnique();
         });
 
         modelBuilder.Entity<AppSession>(b =>

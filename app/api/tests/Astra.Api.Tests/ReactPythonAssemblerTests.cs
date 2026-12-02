@@ -77,6 +77,17 @@ public class ReactPythonAssemblerTests
     }
 
     [Fact]
+    public void The_page_is_titled_with_the_application_name_not_its_first_unit()
+    {
+        var u = Unit("Macro1", "/api/nav");
+        var files = new Dictionary<string, string>(u.Files) { ["frontend/index.html"] = "<html><head><title>Macro1 — Navigate</title></head><body></body></html>" };
+        var a = u with { Files = files };
+        var m = new ReactPythonAssembler().Assemble(new[] { a }, new AssemblyOptions("Travel insurance app (15 routines)"));
+        Assert.Contains("<title>Travel insurance app (15 routines)</title>", m.Files["frontend/index.html"]);
+        Assert.DoesNotContain("Macro1", m.Files["frontend/index.html"]);
+    }
+
+    [Fact]
     public void Without_a_call_graph_every_unit_is_a_screen_and_names_stay_unique()
     {
         var m = new ReactPythonAssembler().Assemble(new[] { Unit("Q", "/api/q"), Unit("Q", "/api/q2") }, new AssemblyOptions("M"));

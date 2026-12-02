@@ -238,6 +238,7 @@ public sealed class MockCopilotBrain : ICopilotBrain
         "get_pattern_clusters" => "loading the pattern clusters",
         "extract_spec" => "drafting the spec",
         "sign_spec" => "preparing the sign-off",
+        "revise_spec" => "re-opening the spec",
         "route_for_review" => "routing the spec",
         "assign_review" => "assigning the review",
         "generate_scaffold" => "generating the code",
@@ -400,6 +401,7 @@ public sealed class MockCopilotBrain : ICopilotBrain
         if (Regex.IsMatch(t, @"\bmodules?\b|\bwhat'?s in\b")) return ("list_modules", new { });
         if (Regex.IsMatch(t, @"\bsurvey\b|\bpattern analysis\b|\banaly[sz]e the patterns\b|\brun the pattern")) return ("survey_corpus", new { });
         if (Regex.IsMatch(t, @"\bclusters?\b|\bpatterns\b")) return ("get_pattern_clusters", new { });
+        if (Regex.IsMatch(t, @"\brevise\b|\bre-?open\b")) return ("revise_spec", new { subroutineId = name ?? "", reason = text.Length >= 20 ? text : "Re-extract with the corrected prompt." });
         if (Regex.IsMatch(t, @"\bsign\b")) return ("sign_spec", new { subroutineId = name ?? "" });
         if (Regex.IsMatch(t, @"\broute\b")) return ("route_for_review", new { subroutineId = name ?? "" });
         if (Regex.IsMatch(t, @"\bextract\b|\bdraft (a|the) spec\b|\bspecify\b")) return ("extract_spec", new { subroutineId = name ?? "" });

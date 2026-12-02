@@ -74,6 +74,23 @@ public static class SpecReviewEndpoints
                 : Results.Ok(SignatureToDto(outcome!.Signature, outcome.SpecState, outcome.Idempotent));
         });
 
+        // ─── Revise a spec in review or signed: archive it as it stands and re-open it for extraction (SME or Admin) ──
+        app.MapPost("/api/v1/specs/{id:guid}/revise", async (
+            Guid id,
+            ReviseRequest body,
+            SpecReviewService service,
+            DevPersonaContext persona,
+            HttpContext ctx,
+            CancellationToken ct) =>
+        {
+            if (persona.Persona is not (Persona.Sme or Persona.Admin))
+                return Forbid("auth.sme_required", "Only an SME or an Admin revises a signed spec.");
+            var (outcome, error) = await service.ReviseAsync(id, body.Reason, persona, ctx, ct);
+            return error is not null
+                ? FromError(error)
+                : Results.Ok(new { specId = outcome!.SpecId, revisionId = outcome.RevisionId, revision = outcome.Revision, fromState = outcome.FromState, state = "DRAFT" });
+        });
+
         // ─── Bulk sign-off: accept as drafted and sign every spec in the review queue (SME) ──
         app.MapPost("/api/v1/review-queue/accept-and-sign", async (
             BulkSignRequest body,
@@ -94,6 +111,8 @@ public static class SpecReviewEndpoints
 
         return app;
     }
+
+    public sealed record ReviseRequest(string? Reason);
 
     public sealed record BulkSignRequest(Guid? CorpusId, Guid? RunId, Guid[]? SpecIds, string? Confirmation);
 

@@ -117,6 +117,49 @@ public sealed record WorkbookContract(
             : "backend/app/contract.py has no top-level `def run(inputs: dict) -> dict`, the entry point the equivalence gate calls.";
     }
 
+    /// <summary>
+    /// The contract's inputs and selection lists the form cannot enter, or null when it can enter them all (or there is no
+    /// contract to check, or no form). The request needs every one of them, so a form missing one sends a request the
+    /// source never sends (a list it always sends, sent empty). A field counts as enterable when a non-test .tsx file binds
+    /// it to a control (<c>value=</c>, <c>checked=</c>, <c>name=</c>) or sets it in an update (<c>{ ...state, field: … }</c>);
+    /// a default value alone does not.
+    /// </summary>
+    public static string? FormProblem(JsonElement spec, IEnumerable<(string Path, string Text)> frontendFiles)
+    {
+        var c = FromSpec(spec);
+        if (c.IsEmpty || c.HasNothingToCompare) return null;
+        var forms = frontendFiles
+            .Where(f => f.Path.StartsWith("frontend/src/", StringComparison.Ordinal) && f.Path.EndsWith(".tsx", StringComparison.Ordinal)
+                        && !f.Path.Contains(".test.", StringComparison.Ordinal) && !f.Path.Contains("/__tests__/", StringComparison.Ordinal))
+            .Select(f => f.Text).ToList();
+        if (forms.Count == 0) return null;
+        var source = string.Join("\n", forms);
+        var missing = c.Inputs.Select(i => i.Field).Concat(c.Selections.Select(s => s.Field)).Distinct()
+            .Where(field => !Enterable(source, field)).ToList();
+        if (missing.Count == 0) return null;
+        return $"The form cannot enter {string.Join(", ", missing)}, which the signed cell contract sends in every request. " +
+               "Add a control for each, bound to the same field name the routes use: a value as an input or a choice list, " +
+               "a selection list as one checkbox per item of its range, starting from the workbook's current marks.";
+    }
+
+    private static bool Enterable(string source, string field)
+    {
+        foreach (var name in new[] { field, Camel(field) }.Distinct())
+        {
+            var n = Regex.Escape(name);
+            if (Regex.IsMatch(source, $@"(?:value|checked|defaultValue|defaultChecked)=\{{[^}}]*\b{n}\b")) return true;
+            if (Regex.IsMatch(source, $@"name=[""'`{{]+{n}[""'`}}]")) return true;
+            if (Regex.IsMatch(source, $@"\.\.\.\s*[\w.]+\s*,\s*{n}\s*:")) return true;
+        }
+        return false;
+    }
+
+    private static string Camel(string snake)
+    {
+        var parts = snake.Split('_', StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length == 0 ? snake : parts[0] + string.Concat(parts.Skip(1).Select(p => char.ToUpperInvariant(p[0]) + p[1..]));
+    }
+
     /// <summary>The id of the item on <paramref name="row"/>, or null when it is read from a column whose value is not a whole number.</summary>
     public static int? IdFor(Selection s, int row, Func<string, object?> cellValue)
     {

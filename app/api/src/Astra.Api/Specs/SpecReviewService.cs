@@ -166,6 +166,66 @@ public sealed class SpecReviewService
         return (entity, null);
     }
 
+    // ── Revise a signed spec ─────────────────────────────────────────────
+
+    public const int MinReviseReason = 20;
+
+    public sealed record ReviseOutcome(Guid SpecId, Guid RevisionId, int Revision, string FromState);
+
+    /// <summary>
+    /// Re-opens a spec in review or signed so it can be extracted again (a better prompt, a claim that names another
+    /// routine's work): the spec as it stood, its signature and its claim reviews are archived whole in
+    /// <c>spec_revisions</c>, then the live signature and reviews are cleared, the spec goes back to DRAFT and its routine
+    /// to PARSED. Generated code is kept; new code is generated once the revised spec is signed. SME or Admin.
+    /// </summary>
+    public async Task<(ReviseOutcome? Ok, SpecReviewError? Error)> ReviseAsync(
+        Guid specId, string? reason, DevPersonaContext persona, HttpContext? ctx, CancellationToken ct)
+    {
+        var why = (reason ?? "").Trim();
+        if (why.Length < MinReviseReason)
+            return (null, new(400, "spec.revise_reason_required", $"Say why the spec is revised (at least {MinReviseReason} characters)."));
+        var spec = await _db.Specs.Include(s => s.Subroutine).FirstOrDefaultAsync(s => s.Id == specId, ct);
+        if (spec is null) return (null, new(404, "spec.not_found", "Spec not found."));
+        if (spec.State is not ("SIGNED" or "IN_REVIEW"))
+            return (null, new(400, "spec.invalid_state", $"Only a spec in review or signed is revised; this one is {spec.State} and can be extracted again as it is."));
+
+        var signature = await _db.Signatures.Where(s => s.SpecId == specId).ToListAsync(ct);
+        var reviews = await _db.ClaimReviews.Where(r => r.SpecId == specId).ToListAsync(ct);
+        var number = (await _db.SpecRevisions.Where(r => r.SpecId == specId).MaxAsync(r => (int?)r.Revision, ct) ?? 0) + 1;
+        var now = DateTimeOffset.UtcNow;
+        var fromState = spec.State;
+        var revision = new SpecRevision
+        {
+            Id = Guid.NewGuid(), SpecId = spec.Id, SubroutineId = spec.SubroutineId, Revision = number,
+            SpecJson = JsonDocument.Parse(spec.SpecJson.RootElement.GetRawText()), SpecState = fromState,
+            SignatureJson = signature.Count == 0 ? null : JsonSerializer.Serialize(signature.Select(s => new
+            {
+                s.Id, s.SignerId, s.SignerDisplay, s.SignedAt, s.SourceVersionHash, s.SpecCanonicalHash,
+                signature = Convert.ToBase64String(s.SignatureBytes), s.SignatureKeyId, s.Algorithm, s.SignedBlobUri, s.Bulk,
+            })),
+            ClaimReviewsJson = JsonSerializer.Serialize(reviews.Select(r => new { r.Id, r.ClaimPath, r.Action, r.Reason, r.EditedText, r.ReviewedAt })),
+            Reason = why, RevisedBy = persona.DisplayName, RevisedAt = now,
+        };
+
+        await using var tx = _db.Database.IsRelational() ? await _db.Database.BeginTransactionAsync(ct) : null;
+        _db.SpecRevisions.Add(revision);
+        _db.Signatures.RemoveRange(signature);       // kept whole in the revision above
+        _db.ClaimReviews.RemoveRange(reviews);
+        spec.State = "DRAFT";
+        spec.UpdatedAt = now;
+        if (spec.Subroutine is not null) spec.Subroutine.State = "PARSED";
+        await _db.SaveChangesAsync(ct);
+        if (tx is not null) await tx.CommitAsync(ct);
+
+        await _audit.LogAsync("spec.revised", "spec", spec.Id, persona, new
+        {
+            subroutineId = spec.SubroutineId, revisionId = revision.Id, revision = number, fromState, toState = "DRAFT", reason = why,
+            signatureIds = signature.Select(s => s.Id), signedBlobUris = signature.Select(s => s.SignedBlobUri), claimReviews = reviews.Count,
+        }, ctx, ct);
+        _log.LogInformation("Spec {SpecId} revised ({From} → DRAFT, revision {N}) by {Who}", spec.Id, fromState, number, persona.DisplayName);
+        return (new ReviseOutcome(spec.Id, revision.Id, number, fromState), null);
+    }
+
     // ── Sign ─────────────────────────────────────────────────────────────
 
     public sealed record SignOutcome(Signature Signature, string SpecState, bool Idempotent);
