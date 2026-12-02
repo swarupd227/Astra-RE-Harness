@@ -171,6 +171,27 @@ public class WorkbookEquivalenceTests
     }
 
     [Fact]
+    public void A_cell_another_routine_also_writes_is_not_compared_against_this_routines_saved_value()
+    {
+        var c = Contract();
+        var saved = WorkbookEquivalenceVectors.Build(c, Sheets())[0];
+        var status = c.Outputs.Single(o => o.Field == "status");
+        var noStatus = Pkg("""
+            {"outputs":{"total":136.28},
+             "requests":[{"method":"POST","url":"https://rater.example/api/v1/travel/rate",
+                          "body":{"tripCost":6666,"age":26,"month":"July","selected":[4,5,6,8],"advanced":{"perils":[1,2]}}}]}
+            """);
+        object? SavedCell(string s, string cell) => Sheets()[s].FirstOrDefault(x => x.Address == cell)?.Value;
+
+        // On its own the routine owes the saved status value…
+        Assert.Contains(WorkbookEquivalenceRunner.Compare(c, saved, noStatus, null, SavedCell, false), x => x.What == "status" && !x.Passed);
+        // …but when another signed routine of the project also writes that cell (it clears it, the other writes the result),
+        // the saved value is the other routine's, so it is compared through that routine.
+        var elsewhere = new HashSet<string> { $"{status.Sheet}!{status.Cell}".ToUpperInvariant() };
+        Assert.DoesNotContain(WorkbookEquivalenceRunner.Compare(c, saved, noStatus, null, SavedCell, false, elsewhere), x => x.What == "status");
+    }
+
+    [Fact]
     public void A_case_fails_on_a_wrongly_nested_body_a_missing_request_or_a_package_error()
     {
         var c = Contract();

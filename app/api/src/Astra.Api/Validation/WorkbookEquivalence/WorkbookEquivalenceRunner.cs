@@ -69,8 +69,9 @@ public sealed class WorkbookEquivalenceRunner
         var contract = WorkbookContract.FromSpec(spec.SpecJson.RootElement);
         if (contract.IsEmpty)
             return Skip("equivalence.no_cell_contract",
-                $"The signed spec of `{routine}` has no workbook cell contract, so there is nothing to compare cell by cell. " +
-                "Extract it again (the workbook prompt v2 states the cells and any outside request), review and sign it, then run equivalence.");
+                $"The signed spec of `{routine}` has no workbook cell contract: it reads and writes no cells of its own, so there is " +
+                "nothing to compare cell by cell and its behaviour is checked through the routine that calls it. " +
+                "(A spec extracted before the workbook prompt v2 may be missing its contract: revise and extract it again.)");
         if (contract.HasNothingToCompare)
             return Skip("equivalence.nothing_to_compare",
                 $"The cell contract of `{routine}` names no output and no outside request, so there is nothing to compare: " +
@@ -197,12 +198,14 @@ public sealed class WorkbookEquivalenceRunner
                 sheets.TryGetValue(sheet, out var cs) ? cs.FirstOrDefault(c => c.Address.Equals(cell, StringComparison.OrdinalIgnoreCase))?.Value : null;
             var rows = new List<object>();
             int passed = 0, failed = 0, skipped = 0;
+            var elsewhere = await OutputCellsClaimedElsewhereAsync(spec, ct);
+            if (elsewhere.Count > 0) t.AppendLine($"cells other routines of the project also write (compared through them): {string.Join(", ", elsewhere.Order())}");
             t.AppendLine().AppendLine("=== case by case ===");
             foreach (var v in vectors)
             {
                 pkgById.TryGetValue(v.Id, out var p);
                 wbById.TryGetValue(v.Id, out var w);
-                var checks = Compare(contract, v, p, w, Saved, live);
+                var checks = Compare(contract, v, p, w, Saved, live, elsewhere);
                 var status = checks.Any(c => !c.Passed) ? "FAILED" : checks.Count > 0 ? "PASSED" : "SKIPPED";
                 if (status == "FAILED") failed++; else if (status == "PASSED") passed++; else skipped++;
                 t.AppendLine($"{v.Id} [{status}] {v.Label} · inputs {v.Inputs.ToJsonString()}");
@@ -248,9 +251,19 @@ public sealed class WorkbookEquivalenceRunner
         }
     }
 
+    /// <summary>Upper-cased "Sheet!Cell" of every output another signed spec of the same source version claims.</summary>
+    private async Task<IReadOnlySet<string>> OutputCellsClaimedElsewhereAsync(Spec spec, CancellationToken ct)
+    {
+        var others = await _db.Specs.AsNoTracking()
+            .Where(s => s.SourceVersionId == spec.SourceVersionId && s.Id != spec.Id && s.State == "SIGNED")
+            .Select(s => s.SpecJson).ToListAsync(ct);
+        return others.SelectMany(j => WorkbookContract.FromSpec(j.RootElement).Outputs)
+            .Select(o => $"{o.Sheet}!{o.Cell}".ToUpperInvariant()).ToHashSet();
+    }
+
     /// <summary>Every check for one case. Pure, so the rules are unit-tested without Python.</summary>
     public static List<Check> Compare(WorkbookContract c, WorkbookEquivalenceVectors.Vector v, JsonObject? pkg, JsonObject? wb,
-        Func<string, string, object?> saved, bool live)
+        Func<string, string, object?> saved, bool live, IReadOnlySet<string>? claimedElsewhere = null)
     {
         var checks = new List<Check>();
         if (pkg is null) { checks.Add(new("package", "run", false, "the package returned no result for this case")); return checks; }
@@ -322,6 +335,9 @@ public sealed class WorkbookEquivalenceRunner
             else
             {
                 if (!v.AsSaved) continue;                                                 // the routine's own result exists only for the saved state
+                // A cell another signed routine of the project also writes (one clears the output area, the other writes the
+                // premium): the saved value is whichever ran last, so it is compared through that routine, not here.
+                if (claimedElsewhere?.Contains($"{o.Sheet}!{o.Cell}".ToUpperInvariant()) == true) continue;
                 want = Number(saved(o.Sheet, o.Cell));
                 from = $"the value saved in {o.Sheet}!{o.Cell}";
                 if (want is null) continue;
