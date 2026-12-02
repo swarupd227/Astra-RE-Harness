@@ -206,7 +206,10 @@ public sealed class ConversationService
             .FirstOrDefaultAsync(s => s.Id == specId, ct)
             ?? throw new InvalidOperationException($"Spec {specId} not found.");
         var version = await _db.SourceVersions.AsNoTracking().FirstOrDefaultAsync(v => v.Id == spec.SourceVersionId, ct);
-        var routineName = spec.Subroutine?.Name ?? "code unit";
+        // A unit can carry an empty name (a Java member read without one); the intro must still name something.
+        var routineName = !string.IsNullOrWhiteSpace(spec.Subroutine?.Name) ? spec.Subroutine!.Name
+            : !string.IsNullOrWhiteSpace(spec.Subroutine?.SourceFile?.RelativePath) ? $"the code unit in {spec.Subroutine!.SourceFile!.RelativePath}"
+            : "this code unit";
 
         var now = DateTimeOffset.UtcNow;
         var conv = new Conversation

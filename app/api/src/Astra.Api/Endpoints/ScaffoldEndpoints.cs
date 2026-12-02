@@ -185,7 +185,7 @@ public static class ScaffoldEndpoints
                         code = "scaffold.no_compatible_archetype",
                         message = $"No archetype compatible with source language '{sourceLanguage}' is registered for target " +
                                   $"'{chosenTarget}'. This language/target pairing needs an archetype authored — propose one from " +
-                                  "Pattern Analysis, or contact your Nous representative.",
+                                  "Pattern Analysis, or ask your Astra administrator.",
                     }
                 }, ct);
                 return;
@@ -209,7 +209,7 @@ public static class ScaffoldEndpoints
                     {
                         code = "scaffold.target_gated",
                         message = $"Archetype '{match.Manifest.Id}' for target '{chosenTarget}' is currently {status}. " +
-                                  "It ships as part of a Nous pair-engagement — contact your Nous representative to enable.",
+                                  "It is not yet released for self-service generation — ask your Astra administrator to enable it.",
                     }
                 }, ct);
                 return;
