@@ -152,6 +152,9 @@ public static class CorpusEndpoints
                             // Signature and language let the page say what kind of code unit this is (method, page, macro …).
                             signature = s.Signature,
                             sourceLanguage = s.SourceLanguage,
+                            // Java units of one file can share a name (an abstract `withdraw` in Account, its body in
+                            // Bank): the type that declares them tells them apart (backlog E8).
+                            enclosingType = EnclosingType(s),
                             lineStart = s.LineStart,
                             lineEnd = s.LineEnd,
                             state = s.State,
@@ -164,6 +167,21 @@ public static class CorpusEndpoints
         });
 
         return app;
+    }
+
+    /// <summary>
+    /// The type a Java unit is declared in. The Java parser records it as the unit's first "common block" reference
+    /// (that column holds COMMON blocks for Fortran, so only Java reads it this way). Null for anything else.
+    /// </summary>
+    internal static string? EnclosingType(Astra.Api.Persistence.Entities.Subroutine s)
+    {
+        if (!string.Equals(s.SourceLanguage, "java", StringComparison.OrdinalIgnoreCase)) return null;
+        var root = s.CommonBlockRefs?.RootElement;
+        if (root is not { ValueKind: System.Text.Json.JsonValueKind.Array } arr || arr.GetArrayLength() == 0) return null;
+        var first = arr[0];
+        return first.ValueKind == System.Text.Json.JsonValueKind.String && !string.IsNullOrWhiteSpace(first.GetString())
+            ? first.GetString()
+            : null;
     }
 
     private sealed record CorpusListItem(

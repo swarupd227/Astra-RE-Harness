@@ -472,6 +472,9 @@ function FileBlock({ file, subs, prefix }: { file: FileRow; subs: FileRow['subro
                 className="group flex min-w-0 items-center gap-3 rounded-md px-2.5 py-1.5 text-caption transition-colors duration-fast hover:bg-sunken focus-visible:outline-2 focus-visible:outline-ink-primary"
               >
                 <span className="min-w-0 truncate font-mono font-semibold text-ink-primary" title={sub.signature || sub.name}>
+                  {sub.enclosingType && sub.enclosingType !== sub.name && !sub.name.includes('.') && (
+                    <span className="font-normal text-ink-secondary">{sub.enclosingType}.</span>
+                  )}
                   {sub.name}
                 </span>
                 <span className="shrink-0 rounded-sm bg-sunken px-1 py-px text-micro text-ink-secondary" data-testid={`unit-kind-${sub.id}`}>

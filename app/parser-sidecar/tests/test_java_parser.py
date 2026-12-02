@@ -65,6 +65,20 @@ def test_constructor_and_methods_extracted():
     assert "creditOk" in names
 
 
+def test_signature_is_the_declaration_not_its_annotation():
+    # `submit` sits under `@Override`: its signature is the declaration line itself.
+    out = parse_source("OrderService.java", _SAMPLE)
+    assert _by_name(out)["submit"].signature == "public int submit(Order order) throws ValidationException {"
+    inline = textwrap.dedent('''
+        public class Bank {
+            @Deprecated @SuppressWarnings("x") public void withdraw(double amt) {
+                balance -= amt;
+            }
+        }
+    ''')
+    assert _by_name(parse_source("Bank.java", inline))["withdraw"].signature == "public void withdraw(double amt) {"
+
+
 def test_interface_stub_and_default_method():
     out = parse_source("OrderService.java", _SAMPLE)
     names = set(_by_name(out))

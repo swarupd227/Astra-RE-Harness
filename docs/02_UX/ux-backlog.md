@@ -469,13 +469,17 @@ E7. **(Done)** **Rail agents list shows a test project's run** ("Programme · 1 
     follow the same test-project rule as the rail's programmes.
 Run 1 — Java (SimpleBankProject, `Bank.withdraw`): created, extracted (58 s), routed, reviewed (5 accept, 2 reject with
 reasons, 3 questions answered), signed. **Blocked at code generation**: no target stack can build Java today.
-E8.  **Same-named units are indistinguishable** — "deposit / withdraw / transfer" appear twice (abstract declarations in
-     `Account` and bodies in `Bank`) with no class prefix; C++ shows `Calculator::divide`, Java does not.
+E8.  **(Done)** **Same-named units are indistinguishable** — "deposit / withdraw / transfer" appear twice (abstract
+     declarations in `Account` and bodies in `Bank`) with no class prefix; C++ shows `Calculator::divide`, Java does not.
+     The project page now shows `Bank.withdraw` (the API returns the declaring type the parser already records). Unit
+     names are unchanged, so a re-sync keeps every spec attached.
 E9.  **Project summary missing right after creation** — the progress/next-step header appeared for the C++ project but not
      for the Java one a few minutes after creation (overview cache).
 E10. **Non-convertible units listed as work** — a Java constructor labelled "method", one-line abstract declarations
      (L20–20); C++ destructors / empty constructors (E31). Mark them as declarations, or leave them out of the to-do count.
-E11. **"@Override" shown as the signature** under the unit name instead of `void withdraw(double amt)`.
+E11. **(Done)** **"@Override" shown as the signature** under the unit name instead of `void withdraw(double amt)`. The
+     Java parser skips annotation lines (and annotations in front of the declaration); existing projects pick it up on
+     their next re-sync (parser 0.6.3).
 E12. **(Done)** **"Extract spec" three times on one screen** (button, stepper, Up next card) — keep the button. The Up
      next card now explains the step and points at the button instead of offering it again; the stepper keeps its label.
 E13. **Java summary mixes behaviour with upgrade advice** ("For Java 21 + Spring Boot 3, no breaking changes…") — the Java
@@ -528,8 +532,9 @@ E36. **(Done)** **Checks do not start after generation** — one "Run the checks
      nothing regenerated. Not automatic: each check runs in-process on the live API container.
 E37. **(Done)** **The test card's only action is "Regenerate + run"**, even on a first run — "Write tests + run" until a
      test run exists.
-E46. **Code-generation header overflows a narrow window** (540 px): the stage dots and Cancel are pushed off the right edge
-     and the page scrolls sideways. Wrap the stages under the title below `sm`.
+E46. **(Done)** **Code-generation header overflows a narrow window** (540 px): the stage dots and Cancel are pushed off the
+     right edge and the page scrolls sideways. Measured: the page header wraps fine; what overflowed (by 38 px at 375 px,
+     on every page) was the top bar's right-hand group. The keyboard-help button is hidden below `sm`.
 E38. **(Done)** **"dotnet test exited 1; no test summary parsed"** — the log shows 23 compile errors (missing `using System.IO;`);
      say "Tests did not compile: 23 errors — StringReader/StringWriter not found".
 E39. **"Compile passed" while the test project does not compile** — the compile gate builds src only.

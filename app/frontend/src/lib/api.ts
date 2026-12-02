@@ -1061,6 +1061,8 @@ export type CorpusDetail = {
         name: string;
         signature?: string;
         sourceLanguage?: string;
+        /** Java: the type the unit is declared in, so same-named members of one file can be told apart. */
+        enclosingType?: string | null;
         lineStart: number;
         lineEnd: number;
         state: string;

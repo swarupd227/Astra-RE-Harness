@@ -314,9 +314,26 @@ def _maybe_record_method(
     ))
 
 
+# An annotation with optional (single-line) arguments: `@Override`, `@GetMapping("/x")`.
+_ANNOTATION_RE = re.compile(r"@[\w.]+(?:\([^()]*\))?\s*")
+
+
 def _sig_line(raw: str, line_start: int) -> str:
+    """The declaration's own line, not the annotations above or before it: a unit declared under `@Override` was
+    shown with "@Override" as its signature. Annotation-only lines are skipped (a few at most) and annotations written
+    in front of the declaration on the same line are dropped."""
     lines = raw.split("\n")
     idx = line_start - 1
+    for i in range(max(idx, 0), min(idx + 8, len(lines))):
+        text = lines[i].strip()
+        rest = text
+        while rest.startswith("@"):
+            m = _ANNOTATION_RE.match(rest)
+            if not m:
+                break
+            rest = rest[m.end():].lstrip()
+        if rest:
+            return rest
     return lines[idx].strip() if 0 <= idx < len(lines) else ""
 
 
