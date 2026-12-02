@@ -54,7 +54,11 @@ public sealed record ExtractionRequest(
     // W4: the project's module page and the glossary terms this routine uses, rendered as background
     // (ProjectContextRules.Render). Goes into the USER turn after the neighbourhood, never the cached system block;
     // empty/null renders nothing.
-    string? ProjectContext = null);
+    string? ProjectContext = null,
+    // The unit's own lines in the file. With them the prompt says which lines ARE the unit (a file can hold two
+    // units of one name) and the source is shown with line numbers, so citations are read off, not counted.
+    int? UnitLineStart = null,
+    int? UnitLineEnd = null);
 
 public sealed record ExtractionResult(
     string SpecJson,

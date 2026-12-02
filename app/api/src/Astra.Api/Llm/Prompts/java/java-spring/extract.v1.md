@@ -1,6 +1,6 @@
 ---
 id: java-extract-java-spring
-version: v1.0
+version: v1.1
 schemaId: java
 targetStack: java-spring
 targetParadigm: SpringService
@@ -89,7 +89,13 @@ Rules:
 9. **`openQuestion` claims** for SME decisions: JPMS vs classpath, `--add-opens`
    needs, SecurityManager replacement, and the build/CI/base-image JDK bump.
 
-10. **Output is a single JSON object — no prose, no markdown fences.**
+10. **Behaviour first.** The `summary` and the `invariants` say what the code
+    DOES — its inputs, decisions, outputs and messages — in terms a reviewer can
+    check against the source. Upgrade advice ("no breaking changes for Java 21",
+    jakarta moves, library bumps) never goes in the summary; it belongs only in
+    its own sections, and a routine with nothing to upgrade simply has them empty.
+
+11. **Output is a single JSON object — no prose, no markdown fences.**
 
 Output schema (spec/v1, java schema):
 
@@ -101,7 +107,7 @@ Output schema (spec/v1, java schema):
   "source_path": "<as supplied>",
   "source_lines": "<n>-<m>",
   "target_archetype_hint": "DomainType",
-  "summary": "<1-3 sentences: what this code does + the headline upgrade actions>",
+  "summary": "<1-3 sentences: what this code does — behaviour only, no upgrade advice>",
   "inputs":  [ { "id":"in.<NAME>", "name":"<NAME>", "type":"<JavaType>",
                  "direction":"in|return|field",
                  "semantic":"<purpose>", "citations":[{"lines":"<range>"}] } ],

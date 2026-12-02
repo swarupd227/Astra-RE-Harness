@@ -31,13 +31,15 @@ public static class AnthropicPromptTemplate
             ["subroutineName"] = req.SubroutineName,
             ["sourcePath"] = req.SourcePath,
             ["lineCount"] = req.LineCount.ToString(),
-            ["sourceText"] = req.SourceText,
+            // With the unit's lines known, the source is numbered so the model reads citations off the text instead
+            // of counting (claims were cited one line off: backlog E15/E19).
+            ["sourceText"] = req.UnitLineStart is null ? req.SourceText : NumberLines(req.SourceText),
             // Phase 7.0 — structured cross-routine context. Empty
             // string when no neighbourhood was supplied, so the
             // template's "## Neighbourhood" section collapses cleanly.
             // W4 — the project's module page and glossary follow it as background (not evidence). Every extract prompt
             // places {{neighbourhood}} in its # User section, so this per-unit text never touches the cached system block.
-            ["neighbourhood"] = RenderNeighbourhood(req.Neighbourhood) + WithBreak(req.ProjectContext),
+            ["neighbourhood"] = UnitLocation(req) + RenderNeighbourhood(req.Neighbourhood) + WithBreak(req.ProjectContext),
             // VBA in an Office document: the host workbook's view of the routine (empty otherwise).
             ["hostContext"] = req.HostContext ?? "",
             // Phase 15.2 — these placeholders existed in the Delphi/C++/VB6/
@@ -51,6 +53,35 @@ public static class AnthropicPromptTemplate
             ["comProgIdRegistry"] = MappingTableOrNote(lib, prompt.SourceSchema, "com-progid-registry.json"),
         });
         return new(rendered.System, rendered.User, rendered.PromptId, rendered.Version);
+    }
+
+    /// <summary>Each line prefixed with its 1-based number and "| ", the numbers right-aligned.</summary>
+    public static string NumberLines(string text)
+    {
+        var lines = text.Replace("\r\n", "\n").Split('\n');
+        var width = lines.Length.ToString().Length;
+        var sb = new StringBuilder(text.Length + lines.Length * (width + 2));
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (i > 0) sb.Append('\n');
+            sb.Append((i + 1).ToString().PadLeft(width)).Append("| ").Append(lines[i]);
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Which lines of the file ARE the unit, and how the numbered source reads. Empty when the unit's lines are
+    /// unknown. One file can hold two units of the same name (an abstract declaration and its body); this says which.
+    /// </summary>
+    public static string UnitLocation(ExtractionRequest req)
+    {
+        if (req.UnitLineStart is not { } start) return "";
+        var end = req.UnitLineEnd ?? start;
+        return $"## The code unit\n\n`{req.SubroutineName}` is lines {start}–{end} of this file. Specify THAT unit; the " +
+               "rest of the file is context. Every source line below starts with its line number and \"| \" — cite " +
+               "those numbers exactly as written (never count lines yourself), and never copy the prefix into code " +
+               "you quote. State each fact once: a side effect, edge case or output that only restates an invariant " +
+               "is left out, and a short unit gets a short spec — coverage targets are upper bounds, not quotas.\n\n";
     }
 
     private static string WithBreak(string? section) =>

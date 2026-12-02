@@ -301,7 +301,9 @@ public sealed class ExtractionPipeline
             MaxOutputTokensOverride: tuning?.MaxOutputTokensOverride,
             BulkMode: tuning?.BulkMode ?? false,
             HostContext: hostContext,
-            ProjectContext: projectContextText.Length == 0 ? null : projectContextText);
+            ProjectContext: projectContextText.Length == 0 ? null : projectContextText,
+            UnitLineStart: sub.LineStart,
+            UnitLineEnd: sub.LineEnd);
 
         object? finalPayload = null;
         var providerEmittedError = false;
