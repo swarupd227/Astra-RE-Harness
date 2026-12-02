@@ -54,7 +54,9 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
         _schemas = schemas;
         _opts = opts.Value;
         _http = httpFactory.CreateClient("anthropic-scaffold-generate");
-        _http.Timeout = TimeSpan.FromMinutes(10);
+        // A whole package can take longer than 10 minutes to stream on a slower route (24k+ tokens through Foundry). The
+        // caller's token still cancels at once; the routes send keep-alives meanwhile (SseKeepAlive).
+        _http.Timeout = TimeSpan.FromMinutes(20);
         _limiter = limiter;
         _logger = logger;
     }
