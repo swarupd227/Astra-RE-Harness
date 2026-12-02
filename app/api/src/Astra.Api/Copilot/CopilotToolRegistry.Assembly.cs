@@ -54,6 +54,27 @@ public sealed partial class CopilotToolRegistry
         });
         _tools.Add(new CopilotTool
         {
+            Name = "accept_acceptance_requirement",
+            Agent = "validation",
+            Mutating = true,
+            AllowedPersonas = new[] { Persona.Sme, Persona.Admin },
+            Description = "Accept one requirement's acceptance result on an assembled application after review — a test that failed, did not run or could not be written because the behaviour only exists in the legacy UI and is checked another way (e.g. by equivalence). The result reads 'accepted by <who>: <reason>' and counts with the passes, said apart. Needs a reason. SME or Admin. Use for 'accept FR-004 on wave 3 because …'.",
+            InputSchema = Obj(
+                ("corpusId", Str("Programme id or name. Optional in a programme thread.")),
+                ("assemblyId", Str("Assembly id. Optional.")),
+                ("wave", Int("Wave number of the approved plan. Optional.")),
+                ("reference", Str("The requirement reference, e.g. FR-004.")),
+                ("reason", Str("Why it is accepted (at least 20 characters)."))),
+            Describe = async (input, ctx) =>
+            {
+                var (_, assembly, failure) = await AcceptanceTargetAsync(input, ctx);
+                return assembly is null ? $"accept a requirement (it will report: {failure?.Summary})"
+                    : $"accept requirement {Read(input, "reference") ?? "?"} on {assembly.Name} as {ctx.Actor.DisplayName} — reason: \"{Read(input, "reason") ?? "(none: it will be refused)"}\"";
+            },
+            Execute = AcceptAcceptanceRequirementAsync,
+        });
+        _tools.Add(new CopilotTool
+        {
             Name = "run_acceptance_tests",
             Agent = "validation",
             Mutating = true,
@@ -190,6 +211,15 @@ public sealed partial class CopilotToolRegistry
         return a is null || corpus is null
             ? (corpus, null, ToolResult.Failure("assembly.not_found", "No assembled java-spring or react-python application yet — ask me to assemble a module or a wave first."))
             : (corpus, a, null);
+    }
+
+    private static async Task<ToolResult> AcceptAcceptanceRequirementAsync(JsonElement input, ToolContext ctx)
+    {
+        var (_, assembly, failure) = await AcceptanceTargetAsync(input, ctx);
+        if (assembly is null) return failure!;
+        var (ok, error, _) = await Endpoints.AssemblyEndpoints.AcceptRequirementAsync(ctx.Db, assembly.Id, Read(input, "reference") ?? "", Read(input, "reason"),
+            ctx.Actor, ctx.Services.GetRequiredService<Audit.IAuditLogger>(), null, ctx.Ct);
+        return error is { } e ? ToolResult.Failure(e.Code, e.Message) : ToolResult.Success(ok!, $"accepted {Read(input, "reference")} on {assembly.Name}");
     }
 
     private static async Task<ToolResult> RunAcceptanceTestsAsync(JsonElement input, ToolContext ctx)

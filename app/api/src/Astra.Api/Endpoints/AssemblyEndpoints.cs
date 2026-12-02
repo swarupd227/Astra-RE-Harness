@@ -158,6 +158,14 @@ public static class AssemblyEndpoints
             return Results.Text(await blob.GetTextAsync(r.LogUri!, ct), "text/plain");
         });
 
+        // An SME or Admin accepts a requirement whose acceptance test failed, did not run or could not be written, with a reason.
+        app.MapPost("/api/v1/assemblies/{id:guid}/acceptance/{reference}/accept", async (Guid id, string reference, AcceptRequirementBody body,
+            AppDbContext db, DevPersonaContext actor, IAuditLogger audit, HttpContext http, CancellationToken ct) =>
+        {
+            var (ok, error, status) = await AcceptRequirementAsync(db, id, reference, body.Reason, actor, audit, http, ct);
+            return error is null ? Results.Ok(ok) : Results.Json(new { error = new { code = error.Value.Code, message = error.Value.Message } }, statusCode: status);
+        });
+
         // A live preview of the assembled application (the preview runner serves its app.main and built React app).
         app.MapPost("/api/v1/assemblies/{id:guid}/preview", async (Guid id, AppDbContext db, Astra.Api.Preview.PreviewService previews, DevPersonaContext persona, CancellationToken ct) =>
         {
@@ -197,4 +205,32 @@ public static class AssemblyEndpoints
 
         return app;
     }
+
+    public const int MinAcceptReason = 20;
+
+    /// <summary>
+    /// Records an SME's or Admin's acceptance of one requirement on an assembly's acceptance results (the route and the
+    /// accept_acceptance_requirement tool share it). A new acceptance run writes fresh results; an acceptance is made again then.
+    /// </summary>
+    public static async Task<(object? Ok, (string Code, string Message)? Error, int Status)> AcceptRequirementAsync(
+        AppDbContext db, Guid assemblyId, string reference, string? reason, DevPersonaContext actor, IAuditLogger audit, HttpContext? http, CancellationToken ct)
+    {
+        if (actor.Persona is not (Persona.Sme or Persona.Admin))
+            return (null, ("auth.sme_required", "Only an SME or an Admin accepts a requirement's acceptance result."), 403);
+        var why = (reason ?? "").Trim();
+        if (why.Length < MinAcceptReason)
+            return (null, ("acceptance.reason_required", $"Say why it is accepted (at least {MinAcceptReason} characters)."), 400);
+        var row = await db.ModuleAssemblies.FirstOrDefaultAsync(a => a.Id == assemblyId, ct);
+        if (row is null) return (null, ("assembly.not_found", "No such assembly."), 404);
+        if (AcceptanceRules.ReadReport(row.AcceptanceJson) is not { } report || report.Status == AcceptanceStatus.Running)
+            return (null, ("acceptance.no_results", "This application has no finished acceptance run to review."), 400);
+        var (updated, error) = AcceptanceRules.Accept(report, reference, actor.DisplayName, why);
+        if (updated is null) return (null, ("acceptance.not_acceptable", error!), 400);
+        row.AcceptanceJson = AcceptanceRules.Serialize(updated);
+        await db.SaveChangesAsync(ct);
+        await audit.LogAsync("acceptance.requirement_accepted", "assembly", row.Id, actor, new { reference, reason = why, summary = updated.Summary }, http, ct);
+        return (new { assemblyId = row.Id, reference, status = updated.Status, summary = updated.Summary }, null, 200);
+    }
 }
+
+public sealed record AcceptRequirementBody(string? Reason);

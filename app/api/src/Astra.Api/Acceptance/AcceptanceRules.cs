@@ -53,7 +53,7 @@ public sealed record AcceptanceResult(
 
 /// <summary>The counts the Verify gate reads.</summary>
 public sealed record AcceptanceCounts(
-    int Requirements, int Covered, int Passed, int Failed, int NotCompiled, int NotRun, int NotGenerated, int NotCovered);
+    int Requirements, int Covered, int Passed, int Failed, int NotCompiled, int NotRun, int NotGenerated, int NotCovered, int Accepted = 0);
 
 /// <summary>What an acceptance run recorded on an assembly (<c>assemblies.acceptance_json</c>).</summary>
 public sealed record AcceptanceReport(
@@ -86,6 +86,11 @@ public static class RequirementStatus
     public const string NotGenerated = "not_generated";
     /// <summary>No code unit of the application implements it. Never a pass, never blocking.</summary>
     public const string NotCovered = "not_covered";
+    /// <summary>
+    /// An SME or Admin reviewed a requirement whose test failed, did not run or could not be written (behaviour that only
+    /// exists in the legacy UI, checked another way) and accepted it, with a reason. Counts with the passes, said apart.
+    /// </summary>
+    public const string Accepted = "accepted";
 }
 
 public static class AcceptanceStatus
@@ -570,8 +575,9 @@ public static partial class AcceptanceRules
     {
         int C(string s) => results.Count(r => r.Status == s);
         var notCovered = C(RequirementStatus.NotCovered);
-        return new AcceptanceCounts(results.Count, results.Count - notCovered, C(RequirementStatus.Passed), C(RequirementStatus.Failed),
-            C(RequirementStatus.NotCompiled), C(RequirementStatus.NotRun), C(RequirementStatus.NotGenerated), notCovered);
+        var accepted = C(RequirementStatus.Accepted);
+        return new AcceptanceCounts(results.Count, results.Count - notCovered, C(RequirementStatus.Passed) + accepted, C(RequirementStatus.Failed),
+            C(RequirementStatus.NotCompiled), C(RequirementStatus.NotRun), C(RequirementStatus.NotGenerated), notCovered, accepted);
     }
 
     /// <summary>The run's status and its one sentence. Not-covered requirements are always named in it.</summary>
@@ -582,7 +588,8 @@ public static partial class AcceptanceRules
         var notCovered = c.NotCovered > 0 ? $"{c.NotCovered} not covered by these code units" : "";
         if (c.Covered == 0)
             return (AcceptanceStatus.NotCovered, $"Acceptance: none of the {c.Requirements} requirement(s) is covered by these code units, so nothing was tested.");
-        var parts = new List<string> { $"{c.Passed} of {c.Covered} covered requirement(s) pass ({Percent(c.Passed, c.Covered)})" };
+        var parts = new List<string> { $"{c.Passed} of {c.Covered} covered requirement(s) pass ({Percent(c.Passed, c.Covered)})"
+                                       + (c.Accepted > 0 ? $", {c.Accepted} of them accepted by review" : "") };
         if (c.Failed > 0) parts.Add($"{c.Failed} failed");
         if (c.NotCompiled > 0) parts.Add($"{c.NotCompiled} test(s) did not compile");
         if (c.NotRun > 0) parts.Add($"{c.NotRun} did not run");
@@ -595,6 +602,29 @@ public static partial class AcceptanceRules
     {
         var p = whole <= 0 ? 0 : 100.0 * part / whole;
         return p.ToString(p % 1 == 0 ? "0" : "0.0", CultureInfo.InvariantCulture) + "%";
+    }
+
+    /// <summary>
+    /// The report with requirement <paramref name="reference"/> accepted by review, or why it cannot be: only a requirement
+    /// whose test failed, did not run, did not compile or could not be written is accepted; the counts and the sentence
+    /// are worked out again. Pure.
+    /// </summary>
+    public static (AcceptanceReport? Report, string? Error) Accept(AcceptanceReport report, string reference, string who, string reason)
+    {
+        var target = report.Results.FirstOrDefault(r => string.Equals(r.Ref, reference, StringComparison.OrdinalIgnoreCase));
+        if (target is null) return (null, $"No requirement {reference} in this application's acceptance results.");
+        if (target.Status is RequirementStatus.Passed or RequirementStatus.Accepted)
+            return (null, $"{target.Ref} already {(target.Status == RequirementStatus.Passed ? "passes" : "is accepted")}.");
+        if (target.Status == RequirementStatus.NotCovered)
+            return (null, $"{target.Ref} is not covered by this application's code units, so there is nothing here to accept; it does not block.");
+        var results = report.Results.Select(r => r != target ? r : r with
+        {
+            Status = RequirementStatus.Accepted,
+            Detail = $"accepted by {who}: {reason} (was {r.Status.Replace('_', ' ')}: {r.Detail})",
+        }).ToList();
+        var counts = Count(results);
+        var (status, summary) = Verdict(counts);
+        return (report with { Results = results, Counts = counts, Status = status, Summary = summary }, null);
     }
 
     // ── the stored report ───────────────────────────────────────────────
