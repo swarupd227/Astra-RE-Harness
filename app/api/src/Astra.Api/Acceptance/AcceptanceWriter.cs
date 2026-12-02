@@ -113,7 +113,31 @@ public sealed class AcceptanceWriter
         }
         if (left.Count > 0) sb.Append("Not shown: ").Append(string.Join(", ", left)).Append(".\n\n");
         if (files.Count == 0) sb.Append("(no Python source in this unit)\n\n");
+        // How the unit's own (passing) tests fake its outside calls: the pattern the acceptance tests must follow, since a
+        // monkeypatch of the HTTP library alone misses a port injected with Depends and lets requests reach the network.
+        if (PythonFakingExample(app, unit) is { } example)
+            sb.Append("How this unit's own passing tests replace its outside calls (follow the same pattern, on the mounted app):\n\n")
+              .Append("```python\n# ").Append(example.Path).Append('\n').Append(example.Text.TrimEnd()).Append("\n```\n\n");
         return sb.ToString();
+    }
+
+    public const int MaxFakingExampleChars = 4_000;
+
+    /// <summary>
+    /// The unit's own test file that overrides a dependency or patches an outside call, cut to
+    /// <see cref="MaxFakingExampleChars"/>; null when it has none (no outside call to fake).
+    /// </summary>
+    public static (string Path, string Text)? PythonFakingExample(AcceptanceApp app, AcceptanceUnit unit)
+    {
+        var tests = $"backend/units/{MountName(unit)}/tests/";
+        var hit = app.Files
+            .Where(f => f.Key.StartsWith(tests, StringComparison.Ordinal) && f.Key.EndsWith(".py", StringComparison.Ordinal)
+                        && Regex.IsMatch(f.Value, @"dependency_overrides|monkeypatch\.setattr"))
+            .OrderBy(f => f.Value.Contains("dependency_overrides", StringComparison.Ordinal) ? 0 : 1).ThenBy(f => f.Key, StringComparer.Ordinal)
+            .FirstOrDefault();
+        if (hit.Key is null) return null;
+        var text = hit.Value.Length > MaxFakingExampleChars ? hit.Value[..MaxFakingExampleChars] + "\n# … (truncated)" : hit.Value;
+        return (hit.Key, text);
     }
 
     /// <summary>The unit's code as the writer of the application's stack is shown it.</summary>

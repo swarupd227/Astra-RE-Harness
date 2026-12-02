@@ -34,8 +34,38 @@ public static class PythonAcceptanceRunner
                         && !f.Key.StartsWith(AcceptanceRules.PythonTestDir + "/", StringComparison.Ordinal))
             .ToDictionary(f => f.Key, f => f.Value, StringComparer.Ordinal);
         foreach (var t in tests) sources[AcceptanceRules.PythonTestPath(t.ClassName)] = t.Source;
+        sources[AcceptanceRules.PythonTestDir + "/conftest.py"] = NetworkGuard;
         return sources;
     }
+
+    /// <summary>
+    /// Written beside the generated tests: any connection to a host other than this machine fails at once with a message
+    /// that says so, so a test that forgot to replace an outside call fails clearly instead of calling a live service.
+    /// The in-process TestClient opens no socket and is unaffected.
+    /// </summary>
+    public const string NetworkGuard = """
+        # Acceptance tests run without the network: an outside call that a test did not replace fails here, clearly.
+        import socket
+
+        import pytest
+
+        _real_connect = socket.socket.connect
+
+
+        def _guarded_connect(self, address, *args, **kwargs):
+            host = address[0] if isinstance(address, tuple) else address
+            if host in ("127.0.0.1", "::1", "localhost"):
+                return _real_connect(self, address, *args, **kwargs)
+            raise ConnectionRefusedError(
+                f"network is blocked in acceptance tests: the test reached {host!r}; replace the outside call "
+                "the way the unit's own tests do (app.dependency_overrides)")
+
+
+        @pytest.fixture(autouse=True)
+        def _no_network(monkeypatch):
+            monkeypatch.setattr(socket.socket, "connect", _guarded_connect)
+            yield
+        """;
 
     /// <summary>The pytest arguments of one batch, from the back end's directory.</summary>
     public static string Arguments(IEnumerable<GeneratedTest> batch) =>
