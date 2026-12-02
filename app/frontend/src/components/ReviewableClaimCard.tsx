@@ -32,7 +32,7 @@ export function ReviewableClaimCard({
   activeCitation?: string | null;
 }) {
   const [busy, setBusy] = useState<Action | null>(null);
-  const [editing, setEditing] = useState<null | { kind: 'edit' | 'reject' | 'question' }>(null);
+  const [editing, setEditing] = useState<null | { kind: 'edit' | 'reject' | 'question' | 'answer' }>(null);
   const [draft, setDraft] = useState('');
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -69,13 +69,15 @@ export function ReviewableClaimCard({
     setEditing({ kind: 'edit' });
   };
   const startReject = () => { setDraft(review?.reason ?? ''); setEditing({ kind: 'reject' }); };
+  const startAnswer = () => { setDraft(splitAnswer(review?.editedText).answer ?? ''); setEditing({ kind: 'answer' }); };
   const cancelEdit = () => { setEditing(null); setDraft(''); };
   const submit = async () => {
     if (!editing) return;
-    setBusy(editing.kind === 'edit' ? 'edit' : editing.kind === 'reject' ? 'reject' : 'question');
+    setBusy(editing.kind === 'edit' || editing.kind === 'answer' ? 'edit' : editing.kind === 'reject' ? 'reject' : 'question');
     setActError(null);
     try {
       if (editing.kind === 'edit') await onAct?.('edit', { editedText: draft });
+      else if (editing.kind === 'answer') await onAct?.('edit', { editedText: `${body}${ANSWER_MARK}${draft.trim()}` });
       else if (editing.kind === 'reject') await onAct?.('reject', { reason: draft });
       else await onAct?.('question', { reason: draft });
       setEditing(null);
@@ -86,6 +88,7 @@ export function ReviewableClaimCard({
   };
 
   const showOriginal = review?.action === 'edit' && review.editedText;
+  const answered = review?.action === 'edit' ? splitAnswer(review.editedText) : { question: null, answer: null };
 
   return (
     <article
@@ -136,10 +139,21 @@ export function ReviewableClaimCard({
       <div className="mt-2">
         {review?.action === 'reject' ? (
           <p className="text-body text-ink-tertiary line-through">{body}</p>
+        ) : answered.answer != null ? (
+          <>
+            <p className="text-body text-ink-primary">{answered.question}</p>
+            <p
+              className="mt-2 rounded-md border-l-2 border-status-ok/60 bg-status-ok/[.06] px-2 py-1 text-body text-ink-primary"
+              data-testid={`claim-${id}-answer`}
+            >
+              <span className="text-caption font-medium text-status-ok">Answer: </span>
+              {answered.answer}
+            </p>
+          </>
         ) : (
           <p className="text-body text-ink-primary">{review?.editedText ?? body}</p>
         )}
-        {showOriginal && (
+        {showOriginal && answered.answer == null && (
           <details className="mt-1 text-caption text-ink-tertiary">
             <summary className="cursor-pointer hover:text-ink-secondary">View original LLM draft</summary>
             <p className="mt-1 italic">{body}</p>
@@ -196,12 +210,10 @@ export function ReviewableClaimCard({
                 <X className="h-4 w-4" /> Reject
               </Button>
               {section === 'open_questions' && (
-                // "Resolve in spec" is editing — the SME rewrites the open
-                // question into a resolved claim. Uses the `edit` action so
-                // the precondition logic accepts it as a final decision.
-                // The `question` action is reserved for raising a NEW
-                // question on a non-question claim.
-                <Button size="sm" variant="ghost" onClick={startEdit}>
+                // "Resolve in spec" answers the question. It is still an `edit` (the sign-off precondition accepts
+                // that as a final decision; `question` is for raising a NEW question), but the saved text keeps the
+                // question and puts the answer under it instead of overwriting it (E23).
+                <Button size="sm" variant="ghost" onClick={startAnswer}>
                   <HelpCircle className="h-4 w-4" /> Resolve in spec
                 </Button>
               )}
@@ -218,7 +230,9 @@ export function ReviewableClaimCard({
                     ? 'Refined claim text…'
                     : editing.kind === 'reject'
                       ? 'Reason for rejection (≥ 20 characters)…'
-                      : 'Resolution / clarification…'
+                      : editing.kind === 'answer'
+                        ? 'Your answer — the question stays above it…'
+                        : 'Resolution / clarification…'
                 }
                 className="w-full rounded-lg border border-line bg-sunken p-2 font-mono text-body text-ink-primary outline-none placeholder:text-ink-tertiary focus:border-line-strong focus:ring-1 focus:ring-volt/60"
               />
@@ -236,6 +250,7 @@ export function ReviewableClaimCard({
                     (editing.kind === 'reject' && draft.length < 20)
                   }
                 >
+                  {/* "Save" stays the label for an edit and for an answer: the demo path clicks it (Resolve in spec → Save). */}
                   {editing.kind === 'reject' ? 'Reject' : editing.kind === 'question' ? 'Ask' : 'Save'}
                 </Button>
                 <Button size="sm" variant="ghost" onClick={cancelEdit}>
@@ -253,6 +268,15 @@ export function ReviewableClaimCard({
       )}
     </article>
   );
+}
+
+/** Between an open question and its answer in the saved text, so both stay readable (and reach the model) as one. */
+const ANSWER_MARK = '\n\nAnswer: ';
+
+function splitAnswer(text: string | null | undefined): { question: string | null; answer: string | null } {
+  const i = text?.indexOf(ANSWER_MARK) ?? -1;
+  if (!text || i < 0) return { question: null, answer: null };
+  return { question: text.slice(0, i), answer: text.slice(i + ANSWER_MARK.length) };
 }
 
 function stateToTone(action: string | undefined): 'accent' | 'success' | 'reject' | 'q' | null {

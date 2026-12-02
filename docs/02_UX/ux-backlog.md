@@ -503,8 +503,10 @@ E21. **(Done)** **Accept gives no immediate feedback** — the processed count u
      count change on click; the server's copy replaces it when the refetch lands, and a refused action is rolled back
      with "Not saved: <reason>" on the claim.
 E22. **(Done)** **Rejecting is confirmed with "Save"** — label it "Reject" (and a question is sent with "Ask").
-E23. **Open questions are "answered" by overwriting the question** (Edit, or "Resolve in spec" which opens the same box) —
-     give questions an Answer field that keeps the question.
+E23. **(Done)** **Open questions are "answered" by overwriting the question** (Edit, or "Resolve in spec" which opens the
+     same box) — give questions an Answer field that keeps the question. "Resolve in spec" now opens an empty answer box;
+     the saved text is the question, then "Answer: …" (still an `edit`, so sign-off counts it), and the card shows the
+     answer under the question. "Save" keeps its label (the demo path clicks it).
 E24. **Citation-integrity check only checks that lines exist**, not that they hold the claim (see E19).
 E25. **(Done)** **Sign dialog does not fit a narrow window** — its Sign button sits below the viewport and the dialog does
      not scroll. The dialog is now at most 92 % of the window high and scrolls inside.
