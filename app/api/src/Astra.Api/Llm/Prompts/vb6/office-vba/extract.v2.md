@@ -147,7 +147,10 @@ Rules:
     here: a helper that only receives values as parameters and returns a
     result reads no cells, so it has NO cell contract
     (`"workbook_cell_contracts": []`) — never list a caller's cells "for
-    completeness". Rules:
+    completeness". The same holds for outputs: list only values this
+    routine's own code writes or computes. A routine that clears, labels or
+    formats an output area does not output the values another routine
+    later writes into it. Rules:
     - `field` is a snake_case business name (`trip_cost`, `departure_month`)
       used unchanged by the migrated application; `sheet` and `cell` are
       exact (`"1. Rating Dashboard"`, `"C5"`), taken from the code's
@@ -171,8 +174,11 @@ Rules:
 
 12. **A request to an outside service is reproduced exactly:
     `outside_requests`.** For every HTTP call (MSXML2.XMLHTTP,
-    WinHttp.WinHttpRequest, ServerXMLHTTP) or other outbound message,
-    emit a claim with `method`, `url`, `content_type` and `body` — the
+    WinHttp.WinHttpRequest, ServerXMLHTTP) or other outbound message
+    that THIS routine's own code sends (it calls `.Open`/`.Send` itself, or
+    calls the routine that does and passes it the body it assembled),
+    emit a claim (a routine that only builds the body and returns it sends
+    nothing: its caller carries the claim) with `method`, `url`, `content_type` and `body` — the
     body as a JSON template built by reading the code that assembles it,
     key for key: the same key names, the same nesting (a key the code
     writes inside `"advanced":{...}` stays inside it), the same order, and
