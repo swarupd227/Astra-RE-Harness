@@ -9,7 +9,7 @@
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useLocation, useParams } from 'react-router-dom';
 import { clsx } from 'clsx';
 import { AlertTriangle, ArrowLeft, ArrowRight, Bell, BellOff, Code2, Cog, History, MessageSquare, ShieldCheck } from 'lucide-react';
 import { api, ApiError, claimPathFor, commentsApi, notificationsApi, type ClaimReview, type SpecClaim } from '@/lib/api';
@@ -56,6 +56,8 @@ export function SpecReviewPage() {
   const source = useQuery({ queryKey: ['subroutine-source', id], queryFn: () => api.getSubroutineSource(id), enabled: !!id });
   const spec = useQuery({ queryKey: ['spec', id], queryFn: () => api.getSpecForSubroutine(id), enabled: !!id });
   const whoami = useQuery({ queryKey: ['whoami'], queryFn: api.whoami });
+  // Set by "Route to SME for review" on the draft page, so the engineer sees who the spec went to (E16).
+  const routedTo = (useLocation().state as { routedTo?: string } | null)?.routedTo ?? null;
 
   // The spec's own thread (kind "spec", created lazily by the API).
   const specId = spec.data?.id;
@@ -470,6 +472,11 @@ export function SpecReviewPage() {
       </header>
 
       <div className="flex items-center justify-end gap-3 border-b border-line-subtle bg-raised px-6 py-1">
+        {routedTo && inReview && (
+          <p className="mr-auto text-caption text-ink-secondary" role="status" data-testid="routed-to">
+            Sent for review to <strong className="text-ink-primary">{routedTo}</strong>.
+          </p>
+        )}
         {signed && sp.signature && (
           <button
             type="button"

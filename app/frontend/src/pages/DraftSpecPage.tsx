@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Sparkles, RefreshCcw, ArrowLeft, ClipboardCheck, ShieldCheck } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, myReviewsApi } from '@/lib/api';
 import { Skeleton } from '@/components/Skeleton';
 import { ErrorBlock } from '@/components/ErrorBlock';
 import { Badge } from '@/components/Badge';
@@ -25,6 +25,10 @@ export function DraftSpecPage() {
   const [activeCitation, setActiveCitation] = useState<string | null>(null);
   const [activeLine, setActiveLine] = useState<number | undefined>(undefined);
   const [routing, setRouting] = useState(false);
+  const [routeError, setRouteError] = useState<string | null>(null);
+  // Who reviews it (E16): "any SME" keeps the shared queue; a named reviewer gets it under "Assigned to me".
+  const [reviewerId, setReviewerId] = useState('');
+  const reviewers = useQuery({ queryKey: ['reviewers'], queryFn: myReviewsApi.reviewers, staleTime: 5 * 60_000 });
 
   const citations: Citation[] = useMemo(() => {
     if (!spec.data) return [];
@@ -77,11 +81,16 @@ export function DraftSpecPage() {
 
   const onRoute = async () => {
     setRouting(true);
+    setRouteError(null);
     try {
       await api.routeSpec(sp.id, { reviewerIds: [], routingNote: '' });
+      const chosen = reviewers.data?.data.find((r) => r.id === reviewerId);
+      if (chosen) await myReviewsApi.assign(sp.id, chosen.id);
       await queryClient.invalidateQueries({ queryKey: ['spec', id] });
       await queryClient.invalidateQueries({ queryKey: ['subroutine', id] });
-      navigate(`/subroutines/${s.id}/review`);
+      navigate(`/subroutines/${s.id}/review`, { state: { routedTo: chosen?.displayName ?? 'any SME' } });
+    } catch (e) {
+      setRouteError(e instanceof Error ? e.message : String(e));
     } finally {
       setRouting(false);
     }
@@ -115,11 +124,30 @@ export function DraftSpecPage() {
           </div>
           <div className="flex items-center gap-2">
             {isDraft && isEngineer && (
-              <Button variant="primary" size="sm" onClick={onRoute} loading={routing}>
-                <ClipboardCheck className="h-4 w-4" />
-                Route to SME for review
-              </Button>
+              <>
+                {(reviewers.data?.data.length ?? 0) > 0 && (
+                  <label className="flex items-center gap-1.5 text-caption text-ink-secondary">
+                    Reviewer
+                    <select
+                      value={reviewerId}
+                      onChange={(e) => setReviewerId(e.target.value)}
+                      className="h-8 rounded-md border border-line bg-sunken px-2 text-caption text-ink-primary focus:border-line-strong focus:outline-none focus:ring-1 focus:ring-volt/60"
+                      data-testid="route-reviewer"
+                    >
+                      <option value="">Any SME</option>
+                      {reviewers.data!.data.map((r) => (
+                        <option key={r.id} value={r.id}>{r.displayName}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <Button variant="primary" size="sm" onClick={onRoute} loading={routing}>
+                  <ClipboardCheck className="h-4 w-4" />
+                  Route to SME for review
+                </Button>
+              </>
             )}
+            {routeError && <span className="text-caption text-status-fail" role="alert">Not routed: {routeError}</span>}
             {(isInReview || isSigned) && (
               <Link to={`/subroutines/${s.id}/review`}>
                 <Button variant={isSme && isInReview ? 'primary' : 'secondary'} size="sm">

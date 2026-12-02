@@ -489,8 +489,10 @@ E13. **Java summary mixes behaviour with upgrade advice** ("For Java 21 + Spring
 E14. **(Done)** **Provider shown twice** on the draft spec and spec review (call strip + provider card). Next to the call
      strip the card shows only its trust chips, read from the same call (it used to show the platform default).
 E15. **Line ranges disagree** — code unit L42–53, spec "lines 43-53".
-E16. **Routing asks nothing** — "Route to SME for review" goes straight through: offer the reviewer (assignment now
-     exists) and confirm "Sent to <who>".
+E16. **(Done)** **Routing asks nothing** — "Route to SME for review" goes straight through: offer the reviewer (assignment
+     now exists) and confirm "Sent to <who>". A Reviewer picker ("Any SME" + the Users directory) sits beside the
+     button (label unchanged); a named reviewer is assigned after routing, the review page says "Sent for review to
+     <who>", and a refused route says "Not routed: <reason>" instead of failing silently.
 E17. **(Done)** **Persona menu items have no accessible name** (four unnamed menuitemradio) — each item is named
      "<Label> <tagline>" and its list item is `role="none"`.
 E18. **Switching persona reloads the whole app** (2.5 MB script again) — switch in place.
