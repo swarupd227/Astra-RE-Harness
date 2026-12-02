@@ -74,7 +74,9 @@ public sealed class AutoFixService
             if (compile.Status == "PASSED") score += 10_000;
             // Between two failed builds the one with fewer errors is closer (2 errors beats 36): at most 999 off, so a
             // failed build never outranks a passed one.
-            else score -= Math.Min(999, Metric(compile, "errorCount"));
+            // A build stopped at declaration errors never reached the method bodies: its small count is not progress, so
+            // it ranks below any build that did (otherwise a loop keeps restoring "1 error" over a real 97).
+            else score -= Flag(compile, "declarationErrorsOnly") ? 999 : Math.Min(998, Metric(compile, "errorCount"));
         }
         if (r.Get("TEST_PACK") is { } tp)
         {
@@ -94,6 +96,17 @@ public sealed class AutoFixService
             score += Metric(eq, "passed") * 100 - Metric(eq, "failed") * 100;
         }
         return score;
+    }
+
+    private static bool Flag(ValidationRun run, string name)
+    {
+        if (string.IsNullOrWhiteSpace(run.MetricsJson)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(run.MetricsJson);
+            return doc.RootElement.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
+        }
+        catch (JsonException) { return false; }
     }
 
     private static int Metric(ValidationRun run, string name)
@@ -323,7 +336,11 @@ public sealed class AutoFixService
         _bus.Log(runId, "validation", "restoring", $"Restored the code from round {b.Round}.");
     }
 
-    private sealed record PersistedBest(int Score, string SnapshotUri);
+    /// <summary>Bumped whenever <see cref="Scoring"/> changes meaning: a best recorded under another scoring is ignored
+    /// (scores are not comparable across versions — v1 ranked a declaration-error-only build as nearly green).</summary>
+    internal const int ScoringVersion = 2;
+
+    private sealed record PersistedBest(int Score, string SnapshotUri, int ScoringVersion = 1);
 
     private static string BestObject(Guid scaffoldId) => $"{scaffoldId}/autofix/best.json";
 
@@ -333,7 +350,8 @@ public sealed class AutoFixService
         {
             if (!await blob.ExistsAsync(storage.Buckets.Scaffolds, BestObject(scaffoldId), ct)) return null;
             var json = await blob.GetTextAsync($"minio://{storage.Buckets.Scaffolds}/{BestObject(scaffoldId)}", ct);
-            return JsonSerializer.Deserialize<PersistedBest>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            var best = JsonSerializer.Deserialize<PersistedBest>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            return best?.ScoringVersion == ScoringVersion ? best : null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { return null; }
     }
@@ -345,7 +363,7 @@ public sealed class AutoFixService
         {
             if (await ReadPersistedBestAsync(blob, storage, scaffoldId, ct) is { } recorded && recorded.Score >= score) return;
             await blob.PutTextAsync(storage.Buckets.Scaffolds, BestObject(scaffoldId),
-                JsonSerializer.Serialize(new PersistedBest(score, snapshotUri), new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+                JsonSerializer.Serialize(new PersistedBest(score, snapshotUri, ScoringVersion), new JsonSerializerOptions(JsonSerializerDefaults.Web)),
                 "application/json", ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { /* the in-loop best still applies */ }

@@ -17,6 +17,18 @@ public class AutoFixScoringTests
     }
 
     [Fact]
+    public void A_build_stopped_at_declaration_errors_ranks_below_one_that_reached_the_bodies()
+    {
+        var masked = new AutoFixService.RoundResult([new ValidationRun { Stage = "COMPILE", Status = "FAILED",
+            MetricsJson = "{\"errorCount\":1,\"declarationErrorsOnly\":true}" }]);
+        Assert.True(AutoFixService.Scoring(Compile("FAILED", 97)) > AutoFixService.Scoring(masked));
+        Assert.True(Astra.Api.Validation.CompileValidator.DeclarationErrorsOnly(
+            "src/G.cs(6,110): error CS0426: The type name 'cFileMode' does not exist in the type 'ScheduleMod'"));
+        Assert.False(Astra.Api.Validation.CompileValidator.DeclarationErrorsOnly(
+            "src/G.cs(6,110): error CS0426: x\nsrc/P.cs(9,1): error CS0103: The name 'FileExists' does not exist"));
+    }
+
+    [Fact]
     public void A_passed_build_outranks_any_failed_one()
     {
         Assert.True(AutoFixService.Scoring(Compile("PASSED", 0)) > AutoFixService.Scoring(Compile("FAILED", 0)));

@@ -34,6 +34,21 @@ public sealed class CompileValidator
     /// once in the summary block — so a raw line count reported "10 errors"
     /// for five. Lines are compared without the prefix and indentation.
     /// </summary>
+    /// <summary>C# errors reported while declarations are bound (types, members, signatures); when a build has only
+    /// these, csc does not go on to the method bodies.</summary>
+    public static readonly HashSet<string> DeclarationErrorCodes = new(StringComparer.Ordinal)
+    {
+        "CS0100", "CS0101", "CS0102", "CS0106", "CS0111", "CS0112", "CS0115", "CS0231", "CS0234", "CS0246", "CS0260",
+        "CS0426", "CS0513", "CS0534", "CS0535", "CS0542", "CS0721", "CS0722", "CS0738", "CS1100", "CS1737", "CS1741",
+    };
+
+    /// <summary>True when every C# error in the log is a declaration error (see <see cref="DeclarationErrorCodes"/>).</summary>
+    public static bool DeclarationErrorsOnly(string log)
+    {
+        var codes = System.Text.RegularExpressions.Regex.Matches(log, @"error (CS\d{4})").Select(m => m.Groups[1].Value).ToList();
+        return codes.Count > 0 && codes.All(DeclarationErrorCodes.Contains);
+    }
+
     public static (int Errors, int Warnings) CountDiagnostics(string log)
     {
         var errors = new HashSet<string>(StringComparer.Ordinal);
@@ -208,6 +223,9 @@ public sealed class CompileValidator
                 exitCode,
                 errorCount,
                 warningCount,
+                // Every error is a declaration error: the compiler stopped before it checked any method body, so the
+                // count says nothing about how far the code is from compiling (1 such error hid 277 on a VB6 unit).
+                declarationErrorsOnly = errorCount > 0 && DeclarationErrorsOnly(log),
                 fileCount,
                 logLines = log.Count(c => c == '\n'),
             });
