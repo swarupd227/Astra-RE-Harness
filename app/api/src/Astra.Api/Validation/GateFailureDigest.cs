@@ -303,6 +303,13 @@ public sealed record GateFailureDigest(
                     "pass that, and copy it back.",
         "CS1737" => "Every optional parameter must come after all required ones. Do not reorder the source's parameters: " +
                     "make the earlier optional ones required too, and add an overload per shorter call form the callers use.",
+        "CS1739" when message.Contains("'FileOpen'", StringComparison.Ordinal) =>
+                    "Microsoft.VisualBasic FileSystem.FileOpen's parameters are named FileNumber, FileName, Mode, Access, " +
+                    "Share and RecordLength (e.g. Share: OpenShare.Shared), not OpenShare/OpenAccess.",
+        "CS0165" => "C# requires a local to be assigned before use (VB6 gave every variable a default): initialise it " +
+                    "where it is declared with VB6's default (\"\" for String, 0 for numbers, false for Boolean).",
+        "CS0221" => "A VB6 Long or colour constant above int.MaxValue (e.g. &H8000000F system colours): write it as " +
+                    "unchecked((int)0x8000000F).",
         "CS1620" =>"The callee declares that parameter `ref` (or `out`): pass the argument with the same keyword, from a " +
                     "variable (declare a local when the source passed an expression).",
         "CS0102" => "The type declares that member twice (often once in a part and once in a stub): keep one declaration.",

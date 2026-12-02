@@ -329,6 +329,13 @@ public class VbFlexGrid : VbControl
     public int ClientHeight { get; set; } = 2400;
     public int ClientWidth { get; set; } = 6000;
     public int BackColorBkg { get; set; }
+    public int GridColor { get; set; }
+    public int GridColorFixed { get; set; }
+    public int ForeColorFixed { get; set; }
+    public int SheetBorder { get; set; }
+    public string WallPaper { get; set; } = "";
+    public bool RowIsVisible(int row) => row >= TopRow && row <= BottomRow;
+    public bool ColIsVisible(int col) => col >= 0 && col < Cols;
     public int BackColorFixed { get; set; }
     public int BackColorSel { get; set; }
     public int ForeColorSel { get; set; }
