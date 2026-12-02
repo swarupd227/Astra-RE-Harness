@@ -58,9 +58,12 @@ export type ProviderOverride = {
  */
 export function ProviderSettingsCard({
   compact = false,
+  chipsOnly = false,
   override,
 }: {
   compact?: boolean;
+  /** Next to a ProviderStrip, which already names the provider and model: show only the trust chips (E14). */
+  chipsOnly?: boolean;
   override?: ProviderOverride;
 } = {}) {
   const q = useQuery({
@@ -110,12 +113,14 @@ export function ProviderSettingsCard({
         data-testid="provider-settings-card"
         className="flex flex-wrap items-center gap-2 rounded-md border border-line-subtle bg-sunken/60 px-3 py-2"
       >
-        <span className="inline-flex items-center gap-1.5 text-caption font-medium text-ink-secondary">
-          <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
-          {provider.displayName}
-          <span className="text-ink-tertiary">·</span>
-          <span className="font-mono text-[11px]">{provider.model}</span>
-        </span>
+        {!chipsOnly && (
+          <span className="inline-flex items-center gap-1.5 text-caption font-medium text-ink-secondary">
+            <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
+            {provider.displayName}
+            <span className="text-ink-tertiary">·</span>
+            <span className="font-mono text-[11px]">{provider.model}</span>
+          </span>
+        )}
         {trustChips.map((c) => (
           <Badge key={c.label} tone={c.tone}>
             {c.icon}

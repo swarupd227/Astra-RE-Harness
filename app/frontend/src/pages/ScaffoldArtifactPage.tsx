@@ -256,7 +256,21 @@ export function ScaffoldArtifactPage() {
             tokens={sc.llmCall ? { in: sc.llmCall.inputTokens, out: sc.llmCall.outputTokens } : undefined}
           />
           <div className="border-b border-line-subtle bg-canvas/40 px-6 py-2">
-            <ProviderSettingsCard compact />
+            <ProviderSettingsCard
+              compact
+              chipsOnly
+              override={
+                sc.llmCall
+                  ? {
+                      provider: sc.llmCall.provider,
+                      model: sc.llmCall.model,
+                      configVersion: sc.llmCall.providerConfigVersion,
+                      promptId: sc.llmCall.promptTemplateId,
+                      promptVersion: sc.llmCall.promptTemplateVersion,
+                    }
+                  : undefined
+              }
+            />
           </div>
         </div>
       )}

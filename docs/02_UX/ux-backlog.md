@@ -476,10 +476,12 @@ E9.  **Project summary missing right after creation** — the progress/next-step
 E10. **Non-convertible units listed as work** — a Java constructor labelled "method", one-line abstract declarations
      (L20–20); C++ destructors / empty constructors (E31). Mark them as declarations, or leave them out of the to-do count.
 E11. **"@Override" shown as the signature** under the unit name instead of `void withdraw(double amt)`.
-E12. **"Extract spec" three times on one screen** (button, stepper, Up next card) — keep the button.
+E12. **(Done)** **"Extract spec" three times on one screen** (button, stepper, Up next card) — keep the button. The Up
+     next card now explains the step and points at the button instead of offering it again; the stepper keeps its label.
 E13. **Java summary mixes behaviour with upgrade advice** ("For Java 21 + Spring Boot 3, no breaking changes…") — the Java
      prompt is an upgrade prompt; behaviour first, migration notes in their own section.
-E14. **Provider shown twice** on the draft spec and spec review (call strip + provider card).
+E14. **(Done)** **Provider shown twice** on the draft spec and spec review (call strip + provider card). Next to the call
+     strip the card shows only its trust chips, read from the same call (it used to show the platform default).
 E15. **Line ranges disagree** — code unit L42–53, spec "lines 43-53".
 E16. **Routing asks nothing** — "Route to SME for review" goes straight through: offer the reviewer (assignment now
      exists) and confirm "Sent to <who>".
@@ -491,7 +493,9 @@ E19. **Citations off by one line** on the Java spec (INV-2 cites 45–48 for cod
 E20. **Review thread intro is wrong** — "This is the review thread for — 15 claims drafted…" (name missing; spec has 10).
      **Name done:** a unit without a name is called "the code unit in <file>". The count (15 vs 10) is still open: the
      intro counts every claim section including open questions, and needs the Java spec to compare against.
-E21. **Accept gives no immediate feedback** — the processed count updates a few seconds later.
+E21. **(Done)** **Accept gives no immediate feedback** — the processed count updates a few seconds later. The claim and the
+     count change on click; the server's copy replaces it when the refetch lands, and a refused action is rolled back
+     with "Not saved: <reason>" on the claim.
 E22. **(Done)** **Rejecting is confirmed with "Save"** — label it "Reject" (and a question is sent with "Ask").
 E23. **Open questions are "answered" by overwriting the question** (Edit, or "Resolve in spec" which opens the same box) —
      give questions an Answer field that keeps the question.
@@ -509,8 +513,8 @@ E29. **(Done)** **Failure copy** — "…contact your Nous representative" (thir
 Run 2 — C++ (cpp-calculator, `Calculator::divide`): created (5 s), extracted (1 min 8 s, live rows shown while writing),
 routed, reviewed (13 accepted via "Accept every claim except …" in the review thread, 3 claims corrected, 4 questions
 answered), signed, code generated (6 files, .NET 10), Build passed, Quality passed, test pack errored → Fix until green.
-E30. **"Next: Survey the patterns, then extract specs"** for a 25-unit project — the survey is an Admin step and overkill
-     here; suggest extracting directly under ~50 units.
+E30. **(Done)** **"Next: Survey the patterns, then extract specs"** for a 25-unit project — the survey is an Admin step
+     and overkill here; under 50 units Home now says "Extract specs for the 25 code units".
 E32. **20 claims for a 9-line function** — six side-effect claims restate the invariants; the reviewer reads it twice.
 E33. **Spec review does not refresh after the thread acts** — "Accept every claim except …" was done (13 accepted) but the
      page said 0 / 20 until reloaded.

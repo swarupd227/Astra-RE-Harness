@@ -256,9 +256,36 @@ export function SpecReviewPage() {
   const signed = sp.state === 'SIGNED';
   const readOnly = !inReview || !isSme;
 
+  // The claim and the processed count change the moment the reviewer acts (backlog E21); the server's copy replaces
+  // this as soon as the refetch lands, and a refused action puts the page back as it was.
   const onAct = async (claimPath: string, action: string, payload?: { reason?: string; editedText?: string }) => {
-    await api.reviewClaim(sp.id, { claimPath, action, ...payload });
-    await queryClient.invalidateQueries({ queryKey: ['spec', id] });
+    const key = ['spec', id];
+    const before = queryClient.getQueryData<typeof sp>(key);
+    queryClient.setQueryData<typeof sp>(key, (old) =>
+      old
+        ? {
+            ...old,
+            claimReviews: [
+              ...(old.claimReviews ?? []).filter((r) => r.claimPath !== claimPath),
+              {
+                id: `pending-${claimPath}`,
+                claimPath,
+                action: action as ClaimReview['action'],
+                reason: payload?.reason ?? null,
+                editedText: payload?.editedText ?? null,
+                reviewedAt: new Date().toISOString(),
+              },
+            ],
+          }
+        : old,
+    );
+    try {
+      await api.reviewClaim(sp.id, { claimPath, action, ...payload });
+    } catch (e) {
+      queryClient.setQueryData(key, before);
+      throw e;
+    }
+    void queryClient.invalidateQueries({ queryKey: key });
   };
 
   const onSign = async (sentence: string) => {
@@ -473,7 +500,21 @@ export function SpecReviewPage() {
             tokens={sp.llmCall ? { in: sp.llmCall.inputTokens, out: sp.llmCall.outputTokens } : undefined}
           />
           <div className="border-b border-line-subtle bg-sunken/40 px-6 py-2">
-            <ProviderSettingsCard compact />
+            <ProviderSettingsCard
+              compact
+              chipsOnly
+              override={
+                sp.llmCall
+                  ? {
+                      provider: sp.llmCall.provider,
+                      model: sp.llmCall.model,
+                      configVersion: sp.llmCall.providerConfigVersion,
+                      promptId: sp.llmCall.promptTemplateId,
+                      promptVersion: sp.llmCall.promptTemplateVersion,
+                    }
+                  : undefined
+              }
+            />
           </div>
         </div>
       )}

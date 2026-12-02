@@ -53,10 +53,15 @@ export function ReviewableClaimCard({
         : null;
   const tone = stateToTone(review?.action);
 
+  // A refused action is rolled back on the page; say why instead of leaving the reviewer guessing.
+  const [actError, setActError] = useState<string | null>(null);
   const accept = async () => {
     if (busy || readOnly) return;
     setBusy('accept');
-    try { await onAct?.('accept'); } finally { setBusy(null); }
+    setActError(null);
+    try { await onAct?.('accept'); }
+    catch (e) { setActError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(null); }
   };
 
   const startEdit = () => {
@@ -68,12 +73,15 @@ export function ReviewableClaimCard({
   const submit = async () => {
     if (!editing) return;
     setBusy(editing.kind === 'edit' ? 'edit' : editing.kind === 'reject' ? 'reject' : 'question');
+    setActError(null);
     try {
       if (editing.kind === 'edit') await onAct?.('edit', { editedText: draft });
       else if (editing.kind === 'reject') await onAct?.('reject', { reason: draft });
       else await onAct?.('question', { reason: draft });
       setEditing(null);
       setDraft('');
+    } catch (e) {
+      setActError(e instanceof Error ? e.message : String(e));
     } finally { setBusy(null); }
   };
 
@@ -237,6 +245,11 @@ export function ReviewableClaimCard({
             </div>
           )}
         </>
+      )}
+      {actError && (
+        <p role="alert" className="mt-2 text-caption text-status-fail" data-testid="claim-action-error">
+          Not saved: {actError}
+        </p>
       )}
     </article>
   );

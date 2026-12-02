@@ -15,6 +15,9 @@ function pct(n: number, total: number): string {
 
 const ACTIVE_RUN = new Set(['RUNNING', 'QUEUED', 'PENDING', 'IN_PROGRESS']);
 
+/** Below this many code units, extracting directly is quicker than surveying patterns first. */
+const SURVEY_FIRST_AT = 50;
+
 /** The one sentence that tells a lead what to do next on a programme, read off its funnel. */
 export function nextStep(c: FunnelCounts | undefined): string {
   if (!c || !c.total) return 'Nothing ingested yet — add source to begin';
@@ -23,7 +26,12 @@ export function nextStep(c: FunnelCounts | undefined): string {
   if (c.inReview > 0) return `${formatInt(c.inReview)} spec${c.inReview === 1 ? '' : 's'} waiting for review`;
   if (c.draft > 0) return `${formatInt(c.draft)} draft spec${c.draft === 1 ? '' : 's'} to send for review`;
   if (c.signed > 0) return `${formatInt(c.signed)} signed spec${c.signed === 1 ? '' : 's'} ready to generate code`;
-  if (c.parsed === c.total) return 'Survey the patterns, then extract specs';
+  // The survey (an Admin step) earns its cost on a large estate; a small one goes straight to extraction (E30).
+  if (c.parsed === c.total) {
+    return c.total >= SURVEY_FIRST_AT
+      ? 'Survey the patterns, then extract specs'
+      : `Extract specs for the ${formatInt(c.total)} code unit${c.total === 1 ? '' : 's'}`;
+  }
   if (c.parsed > 0) return `${formatInt(c.parsed)} code unit${c.parsed === 1 ? '' : 's'} still to extract`;
   if (done === c.total) return 'Every code unit has generated code';
   return `${formatInt(done)} of ${formatInt(c.total)} code units have code`;

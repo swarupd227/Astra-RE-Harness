@@ -341,22 +341,30 @@ function Group({ title, items }: { title: string; items: string[] }) {
  */
 function NextStepCard({ subroutineId, state }: { subroutineId: string; state: string }) {
   const next = nextStepFor(state);
+  // The page header already carries the "Extract spec" button: here the card only explains it (E12), so the same
+  // action is not offered three times on one screen.
+  const headerHasAction = next.step === 'extract';
   return (
     <Card className="border-volt/40 bg-volt/10">
       <CardBody>
         <p className="text-caption font-medium uppercase tracking-wider text-volt-ink">
           {next.done ? 'Done' : 'Up next'}
         </p>
-        <p className="mt-2 text-body font-semibold text-ink-primary">{next.action}</p>
-        <p className="mt-1 text-caption text-ink-secondary">{next.hint}</p>
-        <Link
+        <p className="mt-2 text-body font-semibold text-ink-primary">
+          {headerHasAction ? 'A spec of this code unit' : next.action}
+        </p>
+        <p className="mt-1 text-caption text-ink-secondary">
+          {next.hint}
+          {headerHasAction && ' Start it with the button at the top of the page.'}
+        </p>
+        {!headerHasAction && <Link
           to={next.href(subroutineId)}
           className="mt-3 inline-flex items-center gap-1.5 text-caption font-medium text-volt-ink hover:underline"
           data-testid="next-step-cta"
         >
           {next.done ? 'Open it' : 'Go there'}
           <ArrowRight className="h-3 w-3" aria-hidden="true" />
-        </Link>
+        </Link>}
         <p className="mt-2 text-caption text-ink-tertiary">
           Owned by <strong className="text-ink-secondary">{next.ownerLabel}</strong>
         </p>

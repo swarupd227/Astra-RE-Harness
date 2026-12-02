@@ -166,7 +166,21 @@ export function DraftSpecPage() {
       />
 
       <div className="border-b border-line-subtle bg-canvas/40 px-6 py-2">
-        <ProviderSettingsCard compact />
+        <ProviderSettingsCard
+          compact
+          chipsOnly
+          override={
+            sp.llmCall
+              ? {
+                  provider: sp.llmCall.provider,
+                  model: sp.llmCall.model,
+                  configVersion: sp.llmCall.providerConfigVersion,
+                  promptId: sp.llmCall.promptTemplateId,
+                  promptVersion: sp.llmCall.promptTemplateVersion,
+                }
+              : undefined
+          }
+        />
       </div>
 
       <div className="grid flex-1 min-h-0 grid-cols-[minmax(0,1fr)_minmax(0,560px)] divide-x divide-line-subtle">
