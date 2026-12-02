@@ -372,7 +372,7 @@ public class ProjectWorkflowW5Tests
     }
 
     [Fact]
-    public void Acceptance_runs_only_on_a_built_java_spring_application()
+    public void Acceptance_runs_only_on_a_built_java_spring_or_react_python_application()
     {
         ModuleAssembly A(string stack = "java-spring", string state = "PASSED", string? compile = "PASSED", string? acceptance = null) =>
             new() { TargetStack = stack, State = state, CompileStatus = compile, PackageBlobUri = "minio://b/p", AcceptanceJson = acceptance };
@@ -380,7 +380,9 @@ public class ProjectWorkflowW5Tests
 
         Assert.Null(AcceptanceService.Refusal(A(), now));
         Assert.Null(AcceptanceService.Refusal(A(state: "FAILED"), now));
-        Assert.Equal("acceptance.stack_unsupported", AcceptanceService.Refusal(A("react-python"), now)!.Code);
+        Assert.Null(AcceptanceService.Refusal(A("react-python"), now));
+        Assert.Equal("acceptance.not_built", AcceptanceService.Refusal(A("react-python", compile: "FAILED"), now)!.Code);
+        Assert.Equal("acceptance.stack_unsupported", AcceptanceService.Refusal(A("dotnet10-faithful"), now)!.Code);
         Assert.Equal("assembly.running", AcceptanceService.Refusal(A(state: "RUNNING"), now)!.Code);
         Assert.Equal("acceptance.not_built", AcceptanceService.Refusal(A(compile: "FAILED"), now)!.Code);
         var running = AcceptanceRules.Serialize(AcceptanceService.Running(Guid.NewGuid()));
@@ -493,9 +495,256 @@ public class ProjectWorkflowW5Tests
         Assert.Contains("no requirements pack", check.Detail);
         Assert.True(none.Waves[0].Verified);
 
-        var python = DeriveWave1(Snapshot(Assembly(null, "react-python")));
-        Assert.False(Check(python, ProjectWorkflowDeriver.AcceptanceLabelPrefix).Required);
-        Assert.True(python.Waves[0].Verified);
+        var faithful = DeriveWave1(Snapshot(Assembly(null, "dotnet10-faithful")));
+        Assert.False(Check(faithful, ProjectWorkflowDeriver.AcceptanceLabelPrefix).Required);
+        Assert.True(faithful.Waves[0].Verified);
+    }
+
+    [Fact]
+    public void A_react_python_assembly_is_gated_on_its_acceptance_tests_like_a_java_one()
+    {
+        var never = DeriveWave1(Snapshot(Assembly(null, "react-python")));
+        var check = Check(never, ProjectWorkflowDeriver.AcceptanceLabelPrefix);
+        Assert.True(check.Required);
+        Assert.False(check.Met);
+        Assert.False(never.Waves[0].Verified);
+
+        var passing = DeriveWave1(Snapshot(Assembly(Acceptance(9, 10, notCovered: 2), "react-python")));
+        Assert.True(Check(passing, ProjectWorkflowDeriver.AcceptanceLabelPrefix).Met);
+        Assert.Contains("9 of 10 covered requirements pass", Check(passing, ProjectWorkflowDeriver.AcceptanceLabelPrefix).Detail);
+        var failing = DeriveWave1(Snapshot(Assembly(Acceptance(5, 10), "react-python")));
+        Assert.False(Check(failing, ProjectWorkflowDeriver.AcceptanceLabelPrefix).Met);
+    }
+
+    // ── react-python: pytest modules ────────────────────────────────────
+
+    private static readonly AcceptanceUnit Quote = new(U(11), "CalcQuote", "Book.xlsm/Module1.bas", "units.calcquote");
+    private static readonly AcceptanceUnit Helper = new(U(12), "RoundPremium", "Book.xlsm/Module2.bas", "units.roundpremium");
+
+    private static AcceptanceApp PyApp() => new("Quotes", "units", "backend/main.py",
+        new Dictionary<string, string>
+        {
+            ["backend/main.py"] = "from fastapi import FastAPI\nfrom units.calcquote.app.main import app as calcquote_app\napp = FastAPI()\napp.mount(\"/u/calcquote\", calcquote_app)\n",
+            ["backend/requirements.txt"] = "fastapi==0.115.0\nhttpx==0.27.2\nuvicorn==0.32.1\n",
+            ["backend/pytest.ini"] = "[pytest]\ntestpaths = units\npythonpath = .\n",
+            ["backend/units/calcquote/app/__init__.py"] = "",
+            ["backend/units/calcquote/app/main.py"] = "from fastapi import FastAPI\nfrom units.calcquote.app.routes import router\napp = FastAPI()\napp.include_router(router)\n",
+            ["backend/units/calcquote/app/routes.py"] = "@router.post(\"/api/calculate\")\ndef calculate(body: QuoteIn) -> QuoteOut:\n    return compute_premium(body)\n",
+            ["backend/units/calcquote/tests/test_routes.py"] = "def test_own_unit_test(): assert SECRET_UNIT_TEST\n",
+            ["backend/units/roundpremium/app/logic.py"] = "def round_premium(x):\n    return round(x, 2)\n",
+            ["frontend/src/App.tsx"] = "export function App() { return null; }\n",
+            ["ASSEMBLY.md"] = "report",
+        },
+        new[] { Quote, Helper }, "react-python");
+
+    [Theory]
+    [InlineData("FR-001", "test_fr_001")]
+    [InlineData("PF 12/a", "test_pf_12_a")]
+    [InlineData("--", "test_requirement")]
+    public void A_requirement_s_pytest_module_has_a_safe_name(string reference, string module)
+    {
+        Assert.Equal(module, AcceptanceRules.TestModuleName(reference));
+        Assert.Equal($"backend/tests_acceptance/{module}.py", AcceptanceRules.PythonTestPath(module));
+        Assert.Equal($"backend/tests_acceptance/{module}.py", AcceptanceRules.TestPathFor("react-python", "units", module));
+    }
+
+    [Fact]
+    public void A_python_answer_keeps_the_traced_test_functions_of_its_module()
+    {
+        var python = """
+            ```python
+            from fastapi.testclient import TestClient
+            from main import app
+
+            client = TestClient(app)
+
+            # def test_commented_out():
+            def test_premium_is_computed():
+                assert client.post("/u/calcquote/api/calculate", json={"age": 30}).json()["premium"] == 120.5
+
+            def test_untraced():
+                pass
+
+            def helper():
+                pass
+            ```
+            """;
+        var answer = JsonSerializer.Serialize(new
+        {
+            tests = new object[]
+            {
+                new
+                {
+                    requirement = "FR-001", testable = true, source = python,
+                    cases = new object[]
+                    {
+                        new { method = "test_premium_is_computed", criterion = "The premium is computed.", units = new[] { "CalcQuote" }, endpoints = new[] { "POST /u/calcquote/api/calculate" } },
+                        new { method = "test_untraced", criterion = "x", units = new[] { "elsewhere" } },
+                        new { method = "test_commented_out", criterion = "x", units = new[] { "CalcQuote" } },
+                        new { method = "helper", criterion = "x", units = new[] { "CalcQuote" } },
+                    },
+                },
+                new { requirement = "FR-002", testable = true, source = "def helper():\n    pass\n", cases = Array.Empty<object>() },
+                new { requirement = "FR-003", testable = true, source = "  ", cases = Array.Empty<object>() },
+            },
+        });
+
+        var outcomes = AcceptanceRules.ParseAnswerFor("react-python", answer, new[] { Traced("FR-001", Quote), Traced("FR-002", Quote), Traced("FR-003", Quote) }, "units");
+
+        var test = outcomes[0].Test!;
+        Assert.Equal("test_fr_001", test.ClassName);
+        Assert.DoesNotContain("```", test.Source);
+        Assert.StartsWith("from fastapi.testclient import TestClient", test.Source);
+        var only = Assert.Single(test.Cases);
+        Assert.Equal(("test_premium_is_computed", "CalcQuote"), (only.Method, only.Units[0]));
+        Assert.Contains("defines no test function", outcomes[1].Reason);
+        Assert.Contains("no Python source", outcomes[2].Reason);
+    }
+
+    [Fact]
+    public async Task The_writer_uses_the_react_python_prompt_and_shows_the_units_python_code()
+    {
+        var writer = Writer();
+        var app = PyApp();
+        var batch = new[] { Traced("FR-001", Quote), Traced("FR-002", Helper) };
+
+        var request = writer.Request(app, batch);
+        var answer = await new MockDocWriter().WriteAsync(request, CancellationToken.None);
+        var outcomes = AcceptanceRules.ParseAnswerFor(app.TargetStack, answer.ToolInputJson, batch, app.BasePackage);
+
+        Assert.Contains("acceptance-react-python", request.PromptId);
+        Assert.Equal((AcceptanceWriter.ToolName, 0d), (request.ToolName, request.Temperature));
+        Assert.Contains("pytest", request.SystemBlocks[0]);
+        Assert.Contains("def calculate(body: QuoteIn)", request.UserMessage);
+        Assert.Contains("def round_premium(x)", request.UserMessage);
+        Assert.Contains("tests_acceptance/test_fr_001.py", request.UserMessage);
+        Assert.Contains("routes at `/u/calcquote/…`", request.UserMessage);
+        Assert.Contains("httpx==0.27.2", request.UserMessage);
+        Assert.Contains("app.mount(\"/u/calcquote\"", request.UserMessage);
+        // The unit's own tests and the front end are not what the writer reads.
+        Assert.DoesNotContain("SECRET_UNIT_TEST", request.UserMessage);
+        Assert.DoesNotContain("export function App", request.UserMessage);
+        Assert.DoesNotContain("@SpringBootTest", request.UserMessage);
+
+        // The mock answers with a placeholder module per requirement that loads the assembled application.
+        Assert.Equal(answer.ToolInputJson, AcceptanceWriter.MockPythonAnswer(app, batch));
+        Assert.All(outcomes, o => Assert.NotNull(o.Test));
+        Assert.Equal("test_fr_001", outcomes[0].Test!.ClassName);
+        Assert.Contains("from main import app", outcomes[0].Test!.Source);
+        Assert.Contains("placeholder", outcomes[0].Test!.Source, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("\"/u/calcquote/openapi.json\"", outcomes[0].Test!.Source);
+        Assert.Contains("\"/u\"", outcomes[1].Test!.Source);   // a helper with no routes of its own
+        Assert.Equal("test_placeholder_for_fr_001", Assert.Single(outcomes[0].Test!.Cases).Method);
+
+        // A python test and a java one for the same requirement never share a cache entry.
+        Assert.NotEqual(writer.CacheKey(app, batch[0]), writer.CacheKey(app with { TargetStack = "java-spring" }, batch[0]));
+        Assert.Equal(writer.CacheKey(app, batch[0]), writer.CacheKey(PyApp(), batch[0]));
+    }
+
+    [Fact]
+    public void A_stored_react_python_assembly_is_read_with_its_units_and_stack()
+    {
+        var report = JsonSerializer.Serialize(new
+        {
+            report = new
+            {
+                moduleName = "quotes", basePackage = "units", applicationClass = "backend/main.py",
+                units = new[] { new { unitId = U(11).ToString(), unitName = "CalcQuote", sourcePath = "Book.xlsm/Module1.bas", scaffoldId = Guid.NewGuid().ToString(), package = "units.calcquote" } },
+            },
+        });
+        var app = AcceptanceService.FromStored("Quotes", report, PyApp().Files, "react-python")!;
+
+        Assert.True(app.IsPython);
+        Assert.Equal("units", app.BasePackage);
+        Assert.Equal("calcquote", AcceptanceWriter.MountName(Assert.Single(app.Units)));
+        Assert.False(AcceptanceService.FromStored("Quotes", report, PyApp().Files)!.IsPython);
+    }
+
+    private const string PytestLog = """
+        ============================= test session starts ==============================
+        collected 4 items / 1 error
+
+        tests_acceptance/test_fr_001.py ..                                       [ 50%]
+        tests_acceptance/test_fr_003.py F.                                       [100%]
+
+        ==================================== ERRORS ====================================
+        _______________ ERROR collecting tests_acceptance/test_fr_002.py _______________
+        E   ModuleNotFoundError: No module named 'units.calcquote.app.missing'
+        =================================== FAILURES ===================================
+        PASSED tests_acceptance/test_fr_003.py::test_looks_like_a_summary_line_but_is_output
+        =========================== short test summary info ============================
+        PASSED tests_acceptance/test_fr_001.py::test_premium_is_computed
+        PASSED tests_acceptance/test_fr_001.py::test_age_is_required
+        PASSED tests_acceptance/test_fr_003.py::test_status
+        FAILED tests_acceptance/test_fr_003.py::test_total - assert 404 == 200
+        ERROR tests_acceptance/test_fr_002.py - ModuleNotFoundError: No module named 'units.calcquote.app.missing'
+        SKIPPED [2] tests_acceptance/test_fr_005.py:4: needs the rating service
+        ============= 1 failed, 3 passed, 2 skipped, 1 error in 0.52s =============
+        """;
+
+    [Fact]
+    public void Pytest_results_are_judged_per_requirement_module()
+    {
+        var results = AcceptanceRules.PytestResults(PytestLog);
+
+        Assert.Equal((2, 0), (results["test_fr_001"].Tests, results["test_fr_001"].Failed));
+        Assert.Equal((2, 1), (results["test_fr_003"].Tests, results["test_fr_003"].Failed));
+        Assert.Contains("ModuleNotFoundError", results["test_fr_002"].LoadError);
+
+        var passed = PythonAcceptanceRunner.Judge(results["test_fr_001"], false);
+        Assert.Equal(("passed", 2), (passed.Status, passed.Tests));
+        var failed = PythonAcceptanceRunner.Judge(results["test_fr_003"], false);
+        Assert.Equal(("failed", 1), (failed.Status, failed.Failed));
+        Assert.Contains("test_total: assert 404 == 200", failed.Detail);
+        Assert.Equal("not_compiled", PythonAcceptanceRunner.Judge(results["test_fr_002"], false).Status);
+        Assert.Equal("not_run", PythonAcceptanceRunner.Judge(results["test_fr_005"], false).Status);   // all skipped
+        Assert.Equal("not_run", PythonAcceptanceRunner.Judge(null, false).Status);
+        Assert.Contains("did not finish in time", PythonAcceptanceRunner.Judge(null, true).Detail);
+    }
+
+    private static GeneratedTest PyTest(string reference) => new(reference, AcceptanceRules.TestModuleName(reference),
+        "from main import app\n\ndef test_x():\n    assert app\n", new[] { new AcceptanceCase("test_x", "c", new[] { "CalcQuote" }, Array.Empty<string>()) });
+
+    [Fact]
+    public async Task The_python_runner_installs_once_runs_the_modules_and_never_the_units_own_tests()
+    {
+        var app = PyApp();
+        var seen = new List<string>();
+        var args = new List<string>();
+        var build = new PythonBuild(
+            (backend, _) =>
+            {
+                seen.AddRange(Directory.EnumerateFiles(backend, "*", SearchOption.AllDirectories)
+                    .Select(f => Path.GetRelativePath(backend, f).Replace('\\', '/')));
+                return Task.FromResult((0, "installed"));
+            },
+            (backend, a, _) =>
+            {
+                args.Add(a);
+                return Task.FromResult((1, PytestLog));
+            });
+
+        var run = await PythonAcceptanceRunner.RunAsync(app.Files, new[] { PyTest("FR-001"), PyTest("FR-002"), PyTest("FR-003"), PyTest("FR-004") },
+            build, (_, _) => { }, _ => { }, CancellationToken.None);
+
+        Assert.Null(run.Error);
+        Assert.Equal(("passed", "not_compiled", "failed", "not_run"),
+            (run.ByRef["FR-001"].Status, run.ByRef["FR-002"].Status, run.ByRef["FR-003"].Status, run.ByRef["FR-004"].Status));
+        Assert.Contains("main.py", seen);
+        Assert.Contains("tests_acceptance/test_fr_001.py", seen);
+        Assert.DoesNotContain(seen, f => f.StartsWith("../") || f.EndsWith(".tsx"));
+        var a = Assert.Single(args);
+        Assert.Contains("-m pytest", a);
+        Assert.Contains("--continue-on-collection-errors", a);
+        Assert.Contains("tests_acceptance/test_fr_004.py", a);
+        Assert.DoesNotContain("units/", a);
+
+        var broken = await PythonAcceptanceRunner.RunAsync(app.Files, new[] { PyTest("FR-001") },
+            new PythonBuild((_, _) => Task.FromResult((1, "ERROR: No matching distribution found for fastapi==99")), (_, _, _) => throw new InvalidOperationException("not reached")),
+            (_, _) => { }, _ => { }, CancellationToken.None);
+        Assert.Contains("requirements could not be installed", broken.Error);
+        Assert.Equal("not_run", broken.ByRef["FR-001"].Status);
+        Assert.Contains("No matching distribution", broken.Log);
     }
 
     [Theory]

@@ -28,7 +28,7 @@ public sealed record ExcludedUnit(Guid UnitId, string UnitName, string SourcePat
 /// <summary>
 /// Builds one application from a module's code units: picks each unit's latest package for the target stack that
 /// passed its gates, merges them with the stack's <see cref="IModuleAssembler"/>, stores the project, then builds and
-/// tests it once through the gate pool; a java-spring application that builds then runs the acceptance tests written
+/// tests it once through the gate pool; a java-spring or react-python application that builds then runs the acceptance tests written
 /// from the project's requirements (<see cref="Acceptance.AcceptanceService"/>). A background run on the
 /// <see cref="RunEventBus"/> (agent "migration"), so the conversation narrates it and no request waits on a build.
 /// </summary>
@@ -167,7 +167,7 @@ public sealed class AssemblyService
             if (string.Equals(row.TargetStack, Astra.Api.Llm.FaithfulConversion.Stack, StringComparison.OrdinalIgnoreCase))
                 await DotnetGateAsync(db, blob, storage, row, module, ct);
             else if (string.Equals(row.TargetStack, CompileValidator.ReactPythonStack, StringComparison.OrdinalIgnoreCase))
-                await ReactPythonGateAsync(db, blob, storage, row, module, ct);
+                await ReactPythonGateAsync(db, sp, blob, storage, row, module, request.AcceptanceTests, ct);
             else
                 await GateAsync(db, sp, blob, storage, row, module, request.AcceptanceTests, ct);
         }
@@ -339,7 +339,7 @@ public sealed class AssemblyService
     private async Task<string?> AcceptanceAsync(AppDbContext db, IServiceProvider sp, ModuleAssembly row, AssembledModule module, CancellationToken ct)
     {
         var app = new Acceptance.AcceptanceApp(row.Name, module.Report.BasePackage, module.Report.ApplicationClass, module.Files,
-            module.Report.Units.Select(u => new Acceptance.AcceptanceUnit(u.UnitId, u.UnitName, u.SourcePath, u.Package)).ToList());
+            module.Report.Units.Select(u => new Acceptance.AcceptanceUnit(u.UnitId, u.UnitName, u.SourcePath, u.Package)).ToList(), row.TargetStack);
         try
         {
             var report = await _acceptance.VerifyAsync(db, sp, row, app, row.Id, row.Id, Agent, regenerate: false, ct);
@@ -431,7 +431,8 @@ public sealed class AssemblyService
     /// gets a virtual environment, an import of every module and one pytest run over every unit's tests; the front end
     /// `npm install` + build, then jest. One gate slot for the whole run.
     /// </summary>
-    private async Task ReactPythonGateAsync(AppDbContext db, IBlobClient blob, StorageOptions storage, ModuleAssembly row, AssembledModule module, CancellationToken ct)
+    private async Task ReactPythonGateAsync(AppDbContext db, IServiceProvider sp, IBlobClient blob, StorageOptions storage, ModuleAssembly row,
+        AssembledModule module, bool acceptanceTests, CancellationToken ct)
     {
         _bus.Publish(row.Id, Agent, "compile", "stage", null, "Waiting for a build slot…");
         using var slot = await GateExecutorPool.Shared.AcquireAsync(ct, ahead =>
@@ -476,12 +477,20 @@ public sealed class AssemblyService
             row.GateLogBlobUri = await blob.PutTextAsync(storage.Buckets.Scaffolds, $"assemblies/{row.Id:N}/gate.log", log.ToString(), "text/plain", ct);
             var ran = py.Total + jt > 0;
             row.TestStatus = !ran ? "ERRORED" : testExit == 0 && jestExit == 0 && row.TestsFailed == 0 ? "PASSED" : "FAILED";
+            await db.SaveChangesAsync(ct);
+
+            // W5: the requirements' acceptance tests, in a directory and virtual environment of their own (they take their
+            // own gate slots); their result is recorded beside the build and test result, never mixed into it.
+            slot.Dispose();
+            var acceptance = acceptanceTests ? await AcceptanceAsync(db, sp, row, module, ct) : null;
+            var also = acceptance is null ? "" : " " + acceptance;
+
             if (row.TestStatus == "PASSED")
-                await FinishAsync(db, row, "PASSED", $"One application from {row.UnitCount} code units: it builds and all {row.TestsTotal} tests pass ({py.Total} back end, {jt} front end).", ct);
+                await FinishAsync(db, row, "PASSED", $"One application from {row.UnitCount} code units: it builds and all {row.TestsTotal} tests pass ({py.Total} back end, {jt} front end).{also}", ct);
             else if (row.TestStatus == "ERRORED")
-                await FinishAsync(db, row, "FAILED", "The application builds, but its tests did not run. The log says why.", ct);
+                await FinishAsync(db, row, "FAILED", $"The application builds, but its tests did not run. The log says why.{also}", ct);
             else
-                await FinishAsync(db, row, "FAILED", $"The application builds; {row.TestsFailed} of {row.TestsTotal} tests fail together. The log names them.", ct);
+                await FinishAsync(db, row, "FAILED", $"The application builds; {row.TestsFailed} of {row.TestsTotal} tests fail together. The log names them.{also}", ct);
         }
         finally
         {

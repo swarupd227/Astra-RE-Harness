@@ -17,7 +17,11 @@ public sealed record AcceptanceApp(
     string BasePackage,
     string ApplicationClass,
     IReadOnlyDictionary<string, string> Files,
-    IReadOnlyList<AcceptanceUnit> Units);
+    IReadOnlyList<AcceptanceUnit> Units,
+    string TargetStack = AcceptanceRules.JavaSpringStack)
+{
+    public bool IsPython => AcceptanceRules.IsPython(TargetStack);
+}
 
 /// <summary>What one run's model calls cost.</summary>
 public sealed class AcceptanceUsage
@@ -37,6 +41,7 @@ public sealed class AcceptanceWriter
 {
     public const string ToolName = "write_acceptance_tests";
     private const string PromptKind = "acceptance-java";
+    private const string PythonPromptKind = "acceptance-react-python";
 
     public const int DefaultRequirementsPerCall = 4;
     public const int DefaultMaxNewPerRun = 60;
@@ -67,8 +72,70 @@ public sealed class AcceptanceWriter
     /// <summary>New tests written per run (<c>Workflow:Acceptance:MaxRequirementsPerRun</c>, default 60); cached ones are free.</summary>
     public int MaxNewPerRun => Math.Clamp(_config.GetValue("Workflow:Acceptance:MaxRequirementsPerRun", DefaultMaxNewPerRun), 0, 500);
 
-    private PromptLibrary.LoadedPrompt Prompt => _prompts.GetLatest("common", "acceptance", PromptKind)
-        ?? throw new InvalidOperationException("The acceptance-test prompt (common/acceptance/acceptance-java) is missing.");
+    /// <summary>The prompt of the application's stack: JUnit classes for java-spring, pytest modules for react-python.</summary>
+    private PromptLibrary.LoadedPrompt PromptFor(AcceptanceApp app)
+    {
+        var kind = app.IsPython ? PythonPromptKind : PromptKind;
+        return _prompts.GetLatest("common", "acceptance", kind)
+               ?? throw new InvalidOperationException($"The acceptance-test prompt (common/acceptance/{kind}) is missing.");
+    }
+
+    // ── react-python: what a requirement is shown ───────────────────────
+
+    /// <summary>The name a react-python unit is mounted under (<c>/u/&lt;name&gt;</c>), from its package <c>units.&lt;name&gt;</c>.</summary>
+    public static string MountName(AcceptanceUnit unit) =>
+        unit.Package.StartsWith("units.", StringComparison.Ordinal) ? unit.Package["units.".Length..] : unit.Package[(unit.Package.LastIndexOf('.') + 1)..];
+
+    private static string PythonUnitDir(AcceptanceUnit unit) => $"backend/units/{MountName(unit)}/app/";
+
+    /// <summary>Whether the unit's FastAPI application is mounted in the assembled one (it has an <c>app/main.py</c>).</summary>
+    public static bool Mounted(AcceptanceApp app, AcceptanceUnit unit) => app.Files.ContainsKey(PythonUnitDir(unit) + "main.py");
+
+    /// <summary>A react-python unit's back-end modules (its own tests left out; <c>main.py</c> and the routes first), cut at <see cref="MaxUnitChars"/>.</summary>
+    public static string PythonUnitBlock(AcceptanceApp app, AcceptanceUnit unit)
+    {
+        var dir = PythonUnitDir(unit);
+        var files = app.Files.Where(f => f.Key.StartsWith(dir, StringComparison.Ordinal) && f.Key.EndsWith(".py", StringComparison.Ordinal)
+                                         && f.Value.Trim().Length > 0 && !f.Key[dir.Length..].Split('/').Any(p => p is "tests" || p.StartsWith("test_", StringComparison.Ordinal)))
+            .OrderBy(f => f.Key == dir + "main.py" ? 0 : Regex.IsMatch(f.Value, @"@(?:app|router)\.(?:get|post|put|patch|delete)\(") ? 1 : 2)
+            .ThenBy(f => f.Key, StringComparer.Ordinal).ToList();
+        var name = MountName(unit);
+        var sb = new StringBuilder($"### Code unit `{unit.Name}` — mounted at `/u/{name}`, modules `units.{name}.app` (from {unit.SourcePath})\n\n");
+        if (!Mounted(app, unit)) sb.Append("(this unit has no app/main.py, so it has no routes in the application; call its functions directly)\n\n");
+        var used = 0;
+        var left = new List<string>();
+        foreach (var (path, content) in files)
+        {
+            if (used + content.Length > MaxUnitChars && used > 0) { left.Add(path[dir.Length..]); continue; }
+            var text = content.Length > MaxUnitChars ? content[..MaxUnitChars] + "\n# … (truncated)" : content;
+            sb.Append("```python\n# ").Append(path).Append('\n').Append(text.TrimEnd()).Append("\n```\n\n");
+            used += text.Length;
+        }
+        if (left.Count > 0) sb.Append("Not shown: ").Append(string.Join(", ", left)).Append(".\n\n");
+        if (files.Count == 0) sb.Append("(no Python source in this unit)\n\n");
+        return sb.ToString();
+    }
+
+    /// <summary>The unit's code as the writer of the application's stack is shown it.</summary>
+    public static string UnitBlockFor(AcceptanceApp app, AcceptanceUnit unit) => app.IsPython ? PythonUnitBlock(app, unit) : UnitBlock(app, unit);
+
+    public static string PythonRequirementBlock(AcceptanceApp app, TracedRequirement t)
+    {
+        var r = t.Requirement;
+        var sb = new StringBuilder();
+        sb.Append("### ").Append(r.Ref).Append(" (").Append(r.Kind == AcceptanceRules.ProcessFlow ? "process flow" : "functional requirement").Append(")\n\n");
+        sb.Append(r.Title).Append("\n\n");
+        foreach (var c in r.Criteria.Take(20)) sb.Append("- ").Append(c).Append('\n');
+        sb.Append("\nTest module: `").Append(AcceptanceRules.PythonTestPath(AcceptanceRules.TestModuleName(r.Ref))["backend/".Length..]).Append("`\n");
+        sb.Append("Client: `TestClient(app)` with `from main import app`\n");
+        sb.Append("Covering code units: ").Append(string.Join(", ", t.Units.Select(u =>
+            Mounted(app, u) ? $"`{u.Name}` (routes at `/u/{MountName(u)}/…`)" : $"`{u.Name}` (no routes; module `units.{MountName(u)}.app`)"))).Append('\n');
+        if (t.Outside.Count > 0) sb.Append("Also named by the requirement but not in this application: ").Append(string.Join(", ", t.Outside.Take(12))).Append('\n');
+        return sb.ToString();
+    }
+
+    public static string RequirementBlockFor(AcceptanceApp app, TracedRequirement t) =>
+        app.IsPython ? PythonRequirementBlock(app, t) : RequirementBlock(app, t);
 
     // ── what a requirement is shown ─────────────────────────────────────
 
@@ -142,9 +209,14 @@ public sealed class AcceptanceWriter
     }
 
     /// <summary>The cache key of a requirement's test: the prompt, the model and everything shown about this requirement.</summary>
-    public string CacheKey(AcceptanceApp app, TracedRequirement t) => AcceptanceRules.InputHash(
-        new[] { Prompt.Version, Model, ProviderName, RequirementBlock(app, t), app.Files.GetValueOrDefault("src/main/resources/schema.sql") ?? "" }
-            .Concat(Shown(t).Select(u => UnitBlock(app, u))).ToArray());
+    public string CacheKey(AcceptanceApp app, TracedRequirement t) => app.IsPython
+        ? AcceptanceRules.InputHash(
+            new[] { PromptFor(app).PromptId, PromptFor(app).Version, Model, ProviderName, PythonRequirementBlock(app, t),
+                    app.Files.GetValueOrDefault("backend/requirements.txt") ?? "", app.Files.GetValueOrDefault("backend/main.py") ?? "" }
+                .Concat(Shown(t).Select(u => PythonUnitBlock(app, u))).ToArray())
+        : AcceptanceRules.InputHash(
+            new[] { PromptFor(app).Version, Model, ProviderName, RequirementBlock(app, t), app.Files.GetValueOrDefault("src/main/resources/schema.sql") ?? "" }
+                .Concat(Shown(t).Select(u => UnitBlock(app, u))).ToArray());
 
     /// <summary>The requirements in calls of at most <paramref name="perCall"/>, each call's unit code within the size limit.</summary>
     public static List<List<TracedRequirement>> Batches(IReadOnlyList<TracedRequirement> requirements, int perCall, int maxChars,
@@ -207,9 +279,34 @@ public sealed class AcceptanceWriter
 
     // ── the call ────────────────────────────────────────────────────────
 
-    public DocWriteRequest Request(AcceptanceApp app, IReadOnlyList<TracedRequirement> batch)
+    public DocWriteRequest Request(AcceptanceApp app, IReadOnlyList<TracedRequirement> batch) =>
+        app.IsPython ? PythonRequest(app, batch) : JavaRequest(app, batch);
+
+    private DocWriteRequest PythonRequest(AcceptanceApp app, IReadOnlyList<TracedRequirement> batch)
     {
-        var prompt = Prompt;
+        var prompt = PromptFor(app);
+        var units = batch.SelectMany(Shown).GroupBy(u => u.UnitId).Select(g => g.First()).ToList();
+        var requirements = (app.Files.GetValueOrDefault("backend/requirements.txt") ?? "").Split('\n')
+            .Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#')).Distinct().Take(40).ToList();
+        var rendered = _prompts.Render(prompt, new Dictionary<string, string?>
+        {
+            ["moduleName"] = app.ModuleName,
+            ["applicationClass"] = "backend/main.py",
+            ["dependencies"] = requirements.Count > 0 ? string.Join(", ", requirements) : "fastapi",
+            ["mainPy"] = Cut(app.Files.GetValueOrDefault("backend/main.py"), MaxSharedChars),
+            ["units"] = string.Concat(units.Select(u => PythonUnitBlock(app, u))),
+            ["requirements"] = string.Join("\n", batch.Select(t => PythonRequirementBlock(app, t))),
+        });
+        return new DocWriteRequest(
+            prompt.PromptId, prompt.Version, new[] { rendered.System }, rendered.User,
+            ToolName, "The acceptance test module of each requirement, with every test traced.", ToolSchema,
+            Model, MaxTokens, CacheKey: $"acceptance-react-python:{prompt.Version}",
+            MockPayload: () => MockPythonAnswer(app, batch), Temperature: 0);
+    }
+
+    private DocWriteRequest JavaRequest(AcceptanceApp app, IReadOnlyList<TracedRequirement> batch)
+    {
+        var prompt = PromptFor(app);
         var units = batch.SelectMany(Shown).GroupBy(u => u.UnitId).Select(g => g.First()).ToList();
         var unitCode = string.Concat(units.Select(u => UnitBlock(app, u)));
         var pom = app.Files.GetValueOrDefault("pom.xml") ?? "";
@@ -267,7 +364,7 @@ public sealed class AcceptanceWriter
             var second = await WriteAsync(db, app, batch.Skip(half).ToList(), usage, log, ct);
             return first.Concat(second).ToList();
         }
-        var parsed = AcceptanceRules.ParseAnswer(result.ToolInputJson, batch, app.BasePackage);
+        var parsed = AcceptanceRules.ParseAnswerFor(app.TargetStack, result.ToolInputJson, batch, app.BasePackage);
         return truncated
             ? parsed.Select(o => o.Test is null ? o with { Reason = "the answer was cut off at the output limit" } : o).ToList()
             : parsed;
@@ -319,6 +416,57 @@ public sealed class AcceptanceWriter
         return JsonSerializer.Serialize(new { tests });
     }
 
+    /// <summary>
+    /// The offline answer for a react-python application: one placeholder pytest module per requirement that loads the
+    /// assembled application and checks the first covering unit's OpenAPI document answers (or, with no mounted unit, the
+    /// application's list of units). Deterministic, and says in its own docstring that it is a placeholder.
+    /// </summary>
+    public static string MockPythonAnswer(AcceptanceApp app, IReadOnlyList<TracedRequirement> batch)
+    {
+        var tests = batch.Select(t =>
+        {
+            var reference = t.Requirement.Ref;
+            var module = AcceptanceRules.TestModuleName(reference);
+            var method = "test_placeholder_for_" + module["test_".Length..];
+            var mounted = t.Units.FirstOrDefault(u => Mounted(app, u));
+            var url = mounted is null ? "/u" : $"/u/{MountName(mounted)}/openapi.json";
+            var source = $$""""
+                """Placeholder written offline by the mock provider for {{reference}}: it checks no behaviour."""
+                from fastapi.testclient import TestClient
+
+                from main import app
+
+                client = TestClient(app)
+
+
+                def {{method}}():
+                    assert client.get("{{url}}").status_code == 200
+
+                """";
+            return new
+            {
+                requirement = reference,
+                testable = true,
+                source,
+                cases = new[]
+                {
+                    new
+                    {
+                        method,
+                        criterion = t.Requirement.Criteria.FirstOrDefault() ?? t.Requirement.Title,
+                        units = t.Units.Select(u => u.Name).ToArray(),
+                        endpoints = new[] { $"GET {url}" },
+                    },
+                },
+            };
+        });
+        return JsonSerializer.Serialize(new { tests });
+    }
+
+    /// <summary>The offline answer of the application's stack.</summary>
+    public static string MockAnswerFor(AcceptanceApp app, IReadOnlyList<TracedRequirement> batch) =>
+        app.IsPython ? MockPythonAnswer(app, batch) : MockAnswer(app, batch);
+
     private static string Cut(string? s, int max) =>
         string.IsNullOrWhiteSpace(s) ? "(none)" : s.Length <= max ? s.TrimEnd() : s[..max] + "\n… (truncated)";
 
@@ -343,7 +491,7 @@ public sealed class AcceptanceWriter
                     ["requirement"] = Str("The requirement reference, such as FR-001."),
                     ["testable"] = new Dictionary<string, object?> { ["type"] = "boolean" },
                     ["reason"] = Str("Why it cannot be tested in process (when testable is false)."),
-                    ["source"] = Str("The whole Java test class."),
+                    ["source"] = Str("The whole test source: the Java test class, or the Python test module, as the instructions say."),
                     ["cases"] = Array_(new Dictionary<string, object?>
                     {
                         ["type"] = "object",

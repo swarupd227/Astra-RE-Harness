@@ -234,6 +234,28 @@ public static partial class AcceptanceRules
     public static string TestPath(string basePackage, string className) =>
         $"src/test/java/{(basePackage + AcceptancePackageSuffix).Replace('.', '/')}/{className}.java";
 
+    /// <summary>Where a react-python application's acceptance tests live, beside its <c>main.py</c>.</summary>
+    public const string PythonTestDir = "backend/tests_acceptance";
+
+    /// <summary>"FR-001" → "test_fr_001": a pytest module name that is a safe file name and a valid Python identifier.</summary>
+    public static string TestModuleName(string reference)
+    {
+        var parts = Regex.Split(reference ?? "", "[^A-Za-z0-9]+").Where(p => p.Length > 0).Select(p => p.ToLowerInvariant()).ToList();
+        return parts.Count == 0 ? "test_requirement" : "test_" + string.Join("_", parts);
+    }
+
+    /// <summary>The file of a react-python acceptance test module, from the application's root.</summary>
+    public static string PythonTestPath(string moduleName) => $"{PythonTestDir}/{moduleName}.py";
+
+    /// <summary>The file of a generated test in an application of the given stack.</summary>
+    public static string TestPathFor(string stack, string basePackage, string className) =>
+        IsPython(stack) ? PythonTestPath(className) : TestPath(basePackage, className);
+
+    public static bool IsPython(string? stack) => string.Equals(stack, ReactPythonStack, StringComparison.OrdinalIgnoreCase);
+
+    public const string ReactPythonStack = "react-python";
+    public const string JavaSpringStack = "java-spring";
+
     /// <summary>The cache key of one requirement's test: everything the writer is shown about it.</summary>
     public static string InputHash(params string[] parts)
     {
@@ -250,7 +272,25 @@ public static partial class AcceptanceRules
     /// of the requirement's covering code units. A requirement the answer left out, called untestable, or answered with
     /// no traced case has no test, with the reason. Entries for requirements that were not asked for are ignored.
     /// </summary>
-    public static IReadOnlyList<GenerationOutcome> ParseAnswer(string toolInputJson, IReadOnlyList<TracedRequirement> asked, string basePackage)
+    public static IReadOnlyList<GenerationOutcome> ParseAnswer(string toolInputJson, IReadOnlyList<TracedRequirement> asked, string basePackage) =>
+        Parse(toolInputJson, asked, TestClassName, (source, className) => NormaliseSource(source, basePackage + AcceptancePackageSuffix, className),
+            TestMethods, "Java", "the answer's source declares no class", "the generated class declares no test method");
+
+    /// <summary>
+    /// The same for a react-python application: each requirement's pytest module under its own name
+    /// (<see cref="TestModuleName"/>), its cases the <c>test_…</c> functions the module really defines.
+    /// </summary>
+    public static IReadOnlyList<GenerationOutcome> ParsePythonAnswer(string toolInputJson, IReadOnlyList<TracedRequirement> asked) =>
+        Parse(toolInputJson, asked, TestModuleName, (source, _) => NormalisePython(source), PythonTestFunctions, "Python",
+            "the answer's source is empty", "the generated module defines no test function");
+
+    /// <summary>The answer of the writer for an application of the given stack.</summary>
+    public static IReadOnlyList<GenerationOutcome> ParseAnswerFor(string stack, string toolInputJson, IReadOnlyList<TracedRequirement> asked, string basePackage) =>
+        IsPython(stack) ? ParsePythonAnswer(toolInputJson, asked) : ParseAnswer(toolInputJson, asked, basePackage);
+
+    private static IReadOnlyList<GenerationOutcome> Parse(string toolInputJson, IReadOnlyList<TracedRequirement> asked,
+        Func<string, string> nameOf, Func<string, string, string?> normalise, Func<string, IReadOnlySet<string>> testsOf,
+        string language, string unusable, string noTests)
     {
         JsonNode? root;
         try { root = JsonNode.Parse(toolInputJson); } catch (JsonException) { root = null; }
@@ -267,13 +307,13 @@ public static partial class AcceptanceRules
                 continue;
             }
             var source = Text(entry, "source");
-            if (string.IsNullOrWhiteSpace(source)) { result.Add(new(reference, null, "the answer carried no Java source")); continue; }
+            if (string.IsNullOrWhiteSpace(source)) { result.Add(new(reference, null, $"the answer carried no {language} source")); continue; }
 
-            var className = TestClassName(reference);
-            var java = NormaliseSource(source!, basePackage + AcceptancePackageSuffix, className);
-            if (java is null) { result.Add(new(reference, null, "the answer's source declares no class")); continue; }
+            var className = nameOf(reference);
+            var code = normalise(source!, className);
+            if (code is null) { result.Add(new(reference, null, unusable)); continue; }
 
-            var methods = TestMethods(java);
+            var methods = testsOf(code);
             var covering = t.Units.Select(u => u.Name).ToList();
             var cases = new List<AcceptanceCase>();
             foreach (var c in (entry["cases"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())
@@ -290,14 +330,44 @@ public static partial class AcceptanceRules
             if (cases.Count == 0)
             {
                 result.Add(new(reference, null, methods.Count == 0
-                    ? "the generated class declares no test method"
+                    ? noTests
                     : "no test method was traced to a code unit that covers the requirement"));
                 continue;
             }
-            result.Add(new(reference, new GeneratedTest(reference, className, java, cases), null));
+            result.Add(new(reference, new GeneratedTest(reference, className, code, cases), null));
         }
         return result;
     }
+
+    /// <summary>A Python module with its code fences dropped; null when nothing is left.</summary>
+    public static string? NormalisePython(string source)
+    {
+        var s = StripFences(source);
+        return s.Length == 0 ? null : s + "\n";
+    }
+
+    private static string StripFences(string source)
+    {
+        var s = source.Replace("\r\n", "\n").Trim();
+        if (s.StartsWith("```", StringComparison.Ordinal))
+        {
+            var first = s.IndexOf('\n');
+            s = first < 0 ? "" : s[(first + 1)..];
+            if (s.EndsWith("```", StringComparison.Ordinal)) s = s[..^3];
+            s = s.Trim();
+        }
+        return s;
+    }
+
+    /// <summary>The names of the test functions pytest collects from a module (<c>def test_…</c>, also inside a <c>Test…</c> class).</summary>
+    public static IReadOnlySet<string> PythonTestFunctions(string python)
+    {
+        var code = Regex.Replace(python ?? "", @"(?m)^[ \t]*#[^\n]*", "");
+        return PythonTestFunction().Matches(code).Select(m => m.Groups["name"].Value).ToHashSet(StringComparer.Ordinal);
+    }
+
+    [GeneratedRegex(@"^[ \t]*(?:async[ \t]+)?def[ \t]+(?<name>test\w*)[ \t]*\(", RegexOptions.Multiline)]
+    private static partial Regex PythonTestFunction();
 
     /// <summary>The source in the given package under the given class name (code fences dropped); null when it has no class.</summary>
     public static string? NormaliseSource(string source, string package, string className)
@@ -394,6 +464,86 @@ public static partial class AcceptanceRules
 
     [GeneratedRegex(@"Tests run:\s*(?<tests>\d+),\s*Failures:\s*(?<failures>\d+),\s*Errors:\s*(?<errors>\d+),\s*Skipped:\s*(?<skipped>\d+),\s*Time elapsed:[^\r\n]*?\bin\s+(?<class>[\w.$]+)")]
     private static partial Regex SurefireClass();
+
+    /// <summary>
+    /// One pytest module's results: its tests (passed, failed or errored, skipped) and, when it could not even be loaded
+    /// (a syntax error, a failing import), the collection error. Failures carry pytest's one-line reasons.
+    /// </summary>
+    public sealed record PytestModuleResult(int Tests, int Failed, int Skipped, string? LoadError, IReadOnlyList<string> Failures);
+
+    /// <summary>
+    /// The per-module results of a pytest run with <c>-rA</c>, by module name (<c>test_fr_001</c>), read from its "short
+    /// test summary info": <c>PASSED path::test</c>, <c>FAILED path::test - reason</c>, <c>ERROR path::test - reason</c> (a
+    /// test that errored counts as failed), <c>ERROR path - reason</c> (the module did not load), <c>SKIPPED [n] path:line:
+    /// reason</c>, <c>XFAIL</c> (skipped) and <c>XPASS</c> (passed).
+    /// </summary>
+    public static IReadOnlyDictionary<string, PytestModuleResult> PytestResults(string log)
+    {
+        var text = (log ?? "").Replace("\r\n", "\n");
+        var marker = text.LastIndexOf("short test summary info", StringComparison.Ordinal);
+        if (marker >= 0) text = text[marker..];
+        var acc = new Dictionary<string, (int Tests, int Failed, int Skipped, string? LoadError, List<string> Failures)>(StringComparer.Ordinal);
+        (int Tests, int Failed, int Skipped, string? LoadError, List<string> Failures) Of(string module) =>
+            acc.TryGetValue(module, out var had) ? had : (0, 0, 0, null, new List<string>());
+        foreach (var raw in text.Split('\n'))
+        {
+            var m = PytestLine().Match(raw.Trim());
+            if (!m.Success) continue;
+            var status = m.Groups["status"].Value;
+            var rest = m.Groups["rest"].Value;
+            if (status == "SKIPPED")
+            {
+                var s = PytestSkipped().Match(rest);
+                if (!s.Success) continue;
+                var module = ModuleOf(s.Groups["path"].Value);
+                var r = Of(module);
+                var n = int.Parse(s.Groups["n"].Value, CultureInfo.InvariantCulture);
+                acc[module] = (r.Tests + n, r.Failed, r.Skipped + n, r.LoadError, r.Failures);
+                continue;
+            }
+            var t = PytestTarget().Match(rest);
+            if (!t.Success) continue;
+            var mod = ModuleOf(t.Groups["path"].Value);
+            var cur = Of(mod);
+            var test = t.Groups["test"].Success ? t.Groups["test"].Value : null;
+            var reason = t.Groups["reason"].Success ? t.Groups["reason"].Value.Trim() : "";
+            switch (status)
+            {
+                case "PASSED" or "XPASS":
+                    acc[mod] = (cur.Tests + 1, cur.Failed, cur.Skipped, cur.LoadError, cur.Failures);
+                    break;
+                case "XFAIL":
+                    acc[mod] = (cur.Tests + 1, cur.Failed, cur.Skipped + 1, cur.LoadError, cur.Failures);
+                    break;
+                case "ERROR" when test is null:
+                    acc[mod] = (cur.Tests, cur.Failed, cur.Skipped, reason.Length > 0 ? reason : "the module could not be loaded", cur.Failures);
+                    break;
+                default: // FAILED, or ERROR of one test
+                    if (cur.Failures.Count < 4) cur.Failures.Add(reason.Length > 0 ? $"{test}: {reason}" : test!);
+                    acc[mod] = (cur.Tests + 1, cur.Failed + 1, cur.Skipped, cur.LoadError, cur.Failures);
+                    break;
+            }
+        }
+        return acc.ToDictionary(kv => kv.Key, kv => new PytestModuleResult(kv.Value.Tests, kv.Value.Failed, kv.Value.Skipped, kv.Value.LoadError, kv.Value.Failures),
+            StringComparer.Ordinal);
+    }
+
+    private static string ModuleOf(string path)
+    {
+        var file = path.Replace('\\', '/').Split('/')[^1];
+        return file.EndsWith(".py", StringComparison.Ordinal) ? file[..^3] : file;
+    }
+
+    [GeneratedRegex(@"^(?<status>PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\s+(?<rest>.+)$")]
+    private static partial Regex PytestLine();
+
+    // "tests_acceptance/test_fr_001.py::test_a - assert 404 == 200" | "tests_acceptance/test_fr_002.py - ImportError: …"
+    [GeneratedRegex(@"^(?<path>[^\s:]+\.py)(?:::(?<test>.+?))?(?:\s+-\s+(?<reason>.*))?$")]
+    private static partial Regex PytestTarget();
+
+    // "[1] tests_acceptance/test_fr_004.py:5: needs the network"
+    [GeneratedRegex(@"^\[(?<n>\d+)\]\s+(?<path>[^\s:]+\.py)")]
+    private static partial Regex PytestSkipped();
 
     /// <summary>The first lines surefire printed about a failing class: the method and the assertion that did not hold.</summary>
     public static string FailureExcerpt(string stdout, string className, int max = 400)

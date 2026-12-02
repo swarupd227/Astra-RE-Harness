@@ -825,8 +825,9 @@ public static class ProjectWorkflowDeriver
         if (s.RequirementCount == 0)
             return Of("no_requirements", false, false, "not measured — the project has no requirements pack (functional requirements or process flows)");
         var stack = assembly?.TargetStack ?? s.Decision?.TargetStack ?? s.TargetStack ?? s.DefaultTarget ?? Acceptance.AcceptanceService.Stack;
-        if (!string.Equals(stack, Acceptance.AcceptanceService.Stack, StringComparison.OrdinalIgnoreCase))
-            return Of("unsupported_stack", false, false, $"not measured — acceptance tests cover java-spring applications so far (this one is {stack})");
+        if (!Acceptance.AcceptanceService.Supports(stack))
+            return Of("unsupported_stack", false, false,
+                $"not measured — acceptance tests cover {string.Join(" and ", Acceptance.AcceptanceService.Stacks)} applications so far (this one is {stack})");
         if (assembly is null) return Of("not_measured", true, false, $"no assembly {scopeWord} yet");
         if (a is null) return Of("not_measured", true, false, "not measured — the acceptance tests have not run on this assembly");
         if (a.Status == Acceptance.AcceptanceStatus.Running) return Of("running", true, false, "the acceptance tests are running");

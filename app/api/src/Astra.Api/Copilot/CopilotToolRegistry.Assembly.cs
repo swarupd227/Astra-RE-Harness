@@ -27,7 +27,7 @@ public sealed partial class CopilotToolRegistry
                 ("wave", Int("Migration wave number of the latest plan. Optional.")),
                 ("units", Arr("Code unit names or ids. Optional.")),
                 ("requireTests", Bool("Only include units whose test pack passes (default: units that compile).")),
-                ("acceptanceTests", Bool("java-spring: also write (model calls, cached; the Confirm card states the estimated cost) and run acceptance tests from the requirements pack. Default true; false to assemble without them.")),
+                ("acceptanceTests", Bool("java-spring and react-python: also write (model calls, cached; the Confirm card states the estimated cost) and run acceptance tests from the requirements pack. Default true; false to assemble without them.")),
                 ("name", Str("Name for the application. Optional.")),
                 ("targetStack", Str("Target stack; java-spring (default) is the one that can be assembled so far."))),
             Describe = async (input, ctx) =>
@@ -39,7 +39,7 @@ public sealed partial class CopilotToolRegistry
                     : "every code unit";
                 var sentence = $"assemble {what} of {corpus?.Name ?? "this project"} into one application, then build it and run all its tests together";
                 var target = Read(input, "targetStack") is { Length: > 0 } t ? t.Trim().ToLowerInvariant() : Acceptance.AcceptanceService.Stack;
-                if (corpus is not null && target == Acceptance.AcceptanceService.Stack && ReadBoolOr(input, "acceptanceTests", true))
+                if (corpus is not null && Acceptance.AcceptanceService.Supports(target) && ReadBoolOr(input, "acceptanceTests", true))
                 {
                     var requirements = (await Acceptance.AcceptanceService.LoadRequirementsAsync(ctx.Db, corpus.Id, corpus.LatestVersionId, ctx.Ct)).Count;
                     if (requirements > 0)
@@ -58,7 +58,7 @@ public sealed partial class CopilotToolRegistry
             Agent = "validation",
             Mutating = true,
             AllowedPersonas = new[] { Persona.Engineer },
-            Description = "Write (from the project's requirements pack: functional requirements and process flows) and run the acceptance tests of an assembled java-spring application, recording pass / fail / did not compile / not covered per requirement on the assembly (the Verify gate reads it). Tests are cached by their inputs; regenerate=true writes them again. Defaults to the latest java-spring assembly (of the wave, when one is named). Runs in the background and is narrated. Engineer only. Use for 'run the acceptance tests', 'run the acceptance tests for wave 2'. Assembling already runs them.",
+            Description = "Write (from the project's requirements pack: functional requirements and process flows) and run the acceptance tests of an assembled java-spring (JUnit) or react-python (pytest) application, recording pass / fail / did not compile / not covered per requirement on the assembly (the Verify gate reads it). Tests are cached by their inputs; regenerate=true writes them again. Defaults to the latest such assembly (of the wave, when one is named). Runs in the background and is narrated. Engineer only. Use for 'run the acceptance tests', 'run the acceptance tests for wave 2'. Assembling already runs them.",
             InputSchema = Obj(
                 ("corpusId", Str("Programme id or name. Optional in a programme thread.")),
                 ("assemblyId", Str("Assembly id. Optional.")),
@@ -154,7 +154,7 @@ public sealed partial class CopilotToolRegistry
         input.ValueKind == JsonValueKind.Object && input.TryGetProperty(name, out var v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False
             ? v.GetBoolean() : fallback;
 
-    /// <summary>The assembly the acceptance tests run on: the one named, else the wave's latest, else the project's latest java-spring one.</summary>
+    /// <summary>The assembly the acceptance tests run on: the one named, else the wave's latest, else the project's latest of a stack the tests cover.</summary>
     private static async Task<(Persistence.Entities.Corpus? Corpus, Persistence.Entities.ModuleAssembly? Assembly, ToolResult? Failure)> AcceptanceTargetAsync(
         JsonElement input, ToolContext ctx)
     {
@@ -169,8 +169,9 @@ public sealed partial class CopilotToolRegistry
         {
             corpus = await ResolveCorpusAsync(input, ctx);
             if (corpus is null) return (null, null, ToolResult.Failure("corpus.not_found", "Which project? Name it, or ask from its thread."));
+            var stacks = Acceptance.AcceptanceService.Stacks.ToList();
             var rows = await ctx.Db.ModuleAssemblies.AsNoTracking()
-                .Where(x => x.CorpusId == corpus.Id && x.TargetStack == Acceptance.AcceptanceService.Stack)
+                .Where(x => x.CorpusId == corpus.Id && stacks.Contains(x.TargetStack))
                 .OrderByDescending(x => x.CreatedAt).Take(100).ToListAsync(ctx.Ct);
             if (ReadInt(input, "wave") is { } waveNo)
             {
@@ -182,12 +183,12 @@ public sealed partial class CopilotToolRegistry
                     .Where(w => w.MigrationPlanId == plan && w.WaveNumber == waveNo).Select(w => (Guid?)w.Id).FirstOrDefaultAsync(ctx.Ct);
                 if (waveId is null) return (corpus, null, ToolResult.Failure("wave.not_found", $"{corpus.Name} has no wave {waveNo} in its migration plan."));
                 a = rows.FirstOrDefault(x => Astra.Api.Workflow.ProjectWorkflowService.WaveIdOf(x.SelectionJson) == waveId);
-                if (a is null) return (corpus, null, ToolResult.Failure("assembly.not_found", $"Wave {waveNo} of {corpus.Name} has no assembled java-spring application yet — say \"Assemble wave {waveNo}\"."));
+                if (a is null) return (corpus, null, ToolResult.Failure("assembly.not_found", $"Wave {waveNo} of {corpus.Name} has no assembled application the acceptance tests cover ({string.Join(" or ", stacks)}) yet — say \"Assemble wave {waveNo}\"."));
             }
             else a = rows.FirstOrDefault();
         }
         return a is null || corpus is null
-            ? (corpus, null, ToolResult.Failure("assembly.not_found", "No assembled java-spring application yet — ask me to assemble a module or a wave first."))
+            ? (corpus, null, ToolResult.Failure("assembly.not_found", "No assembled java-spring or react-python application yet — ask me to assemble a module or a wave first."))
             : (corpus, a, null);
     }
 

@@ -18,15 +18,21 @@ public sealed record AcceptanceRefusal(string Code, string Message);
 /// <summary>
 /// Acceptance tests from requirements, on an assembled application: reads the project's requirements pack, traces each
 /// requirement to the code units in the assembly, writes the tests that are not cached yet (at most
-/// <see cref="AcceptanceWriter.MaxNewPerRun"/> per run), builds and runs them (<see cref="AcceptanceRunner"/>) and
-/// records every requirement's result on the assembly. It runs as part of assembling a java-spring application
+/// <see cref="AcceptanceWriter.MaxNewPerRun"/> per run), builds and runs them (<see cref="AcceptanceRunner"/> through the
+/// Maven build service for java-spring, <see cref="PythonAcceptanceRunner"/> with pytest in process for react-python) and
+/// records every requirement's result on the assembly. It runs as part of assembling a java-spring or react-python application
 /// (<see cref="AssemblyService"/>) and on its own ("Run the acceptance tests"), always on the
 /// <see cref="RunEventBus"/> so the conversation narrates it.
 /// </summary>
 public sealed class AcceptanceService
 {
     public const string Agent = "validation";
-    public const string Stack = "java-spring";
+    /// <summary>The default stack (and the one the assemble tool offers acceptance tests for when none is named).</summary>
+    public const string Stack = AcceptanceRules.JavaSpringStack;
+    /// <summary>The stacks whose assembled applications get acceptance tests: JUnit through the Maven build service, pytest in process.</summary>
+    public static readonly IReadOnlyList<string> Stacks = new[] { AcceptanceRules.JavaSpringStack, AcceptanceRules.ReactPythonStack };
+
+    public static bool Supports(string? stack) => Stacks.Any(s => string.Equals(s, stack?.Trim(), StringComparison.OrdinalIgnoreCase));
     /// <summary>A run still marked running after this long was interrupted; another may start.</summary>
     public static readonly TimeSpan StaleAfter = TimeSpan.FromHours(1);
     private const int BatchTimeoutMs = 200_000;
@@ -68,8 +74,8 @@ public sealed class AcceptanceService
     /// <summary>Why the tests cannot be run on this assembly now; null when they can.</summary>
     public static AcceptanceRefusal? Refusal(ModuleAssembly a, DateTimeOffset now)
     {
-        if (!string.Equals(a.TargetStack, Stack, StringComparison.OrdinalIgnoreCase))
-            return new("acceptance.stack_unsupported", $"Acceptance tests from requirements cover java-spring applications so far; this one is {a.TargetStack}.");
+        if (!Supports(a.TargetStack))
+            return new("acceptance.stack_unsupported", $"Acceptance tests from requirements cover {string.Join(" and ", Stacks)} applications so far; this one is {a.TargetStack}.");
         if (a.State == "RUNNING")
             return new("assembly.running", "The application is still being assembled; its acceptance tests run as part of that.");
         if (a.CompileStatus != "PASSED")
@@ -109,7 +115,7 @@ public sealed class AcceptanceService
             using var manifest = JsonDocument.Parse(await blob.GetTextAsync(row.PackageBlobUri!, ct));
             var files = manifest.RootElement.GetProperty("files").EnumerateArray()
                 .ToDictionary(f => f.GetProperty("path").GetString()!, f => f.GetProperty("content").GetString() ?? "");
-            var app = FromStored(row.Name, row.ReportJson, files)
+            var app = FromStored(row.Name, row.ReportJson, files, row.TargetStack)
                       ?? throw new InvalidOperationException("The assembly's report does not say which code units it holds.");
             var report = await VerifyAsync(db, sp, row, app, runId, runId, Agent, regenerate, ct);
             _bus.State(runId, Agent, report.Status is AcceptanceStatus.Failed or AcceptanceStatus.Errored ? "FAILED" : "SUCCEEDED", report.Summary);
@@ -154,8 +160,11 @@ public sealed class AcceptanceService
         new(AcceptanceStatus.Errored, why.Length <= 600 ? why : why[..600] + "…", new(0, 0, 0, 0, 0, 0, 0, 0), Array.Empty<AcceptanceResult>(), runId,
             DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
 
-    /// <summary>The application of a stored assembly: its files and, from its report, the units and their Java packages.</summary>
-    public static AcceptanceApp? FromStored(string moduleName, string? reportJson, IReadOnlyDictionary<string, string> files)
+    /// <summary>
+    /// The application of a stored assembly: its files and, from its report, the units and their packages (Java packages, or
+    /// <c>units.&lt;unit&gt;</c> for react-python, whose report's base package is <c>units</c>).
+    /// </summary>
+    public static AcceptanceApp? FromStored(string moduleName, string? reportJson, IReadOnlyDictionary<string, string> files, string? targetStack = null)
     {
         if (string.IsNullOrWhiteSpace(reportJson)) return null;
         using var doc = JsonDocument.Parse(reportJson);
@@ -168,7 +177,8 @@ public sealed class AcceptanceService
                     units.Add(new(id, S(u, "unitName"), S(u, "sourcePath"), pkg));
         var basePackage = S(report, "basePackage");
         return basePackage.Length == 0 || units.Count == 0 ? null
-            : new AcceptanceApp(moduleName, basePackage, S(report, "applicationClass"), files, units);
+            : new AcceptanceApp(moduleName, basePackage, S(report, "applicationClass"), files, units,
+                targetStack is { Length: > 0 } stack ? stack.Trim().ToLowerInvariant() : Stack);
     }
 
     /// <summary>
@@ -190,9 +200,9 @@ public sealed class AcceptanceService
             ? "Acceptance tests: the project has no requirements pack."
             : $"Acceptance tests: {covered.Count} of {requirements.Count} requirement(s) are covered by these code units…");
 
-        var maven = sp.GetRequiredService<MavenClient>();
-        // No build service, no test: said before any model call is paid for.
-        if (covered.Count > 0 && !await maven.PingAsync(ct))
+        // No build service, no test: said before any model call is paid for. react-python runs in process and needs none.
+        var maven = app.IsPython ? null : sp.GetRequiredService<MavenClient>();
+        if (maven is not null && covered.Count > 0 && !await maven.PingAsync(ct))
             return await SaveAsync(db, sp, row, Errored(runId, "Acceptance tests did not run: the Java build service is unreachable."), ct);
 
         // ── the tests: cached ones first, then at most MaxNewPerRun written now ──
@@ -230,7 +240,7 @@ public sealed class AcceptanceService
             else reasons[reference] = $"not written yet: a run writes at most {_writer.MaxNewPerRun} new tests; run the acceptance tests again for the rest";
         }
 
-        var batches = AcceptanceWriter.Batches(toWrite, _writer.RequirementsPerCall, AcceptanceWriter.MaxCallChars, u => AcceptanceWriter.UnitBlock(app, u).Length);
+        var batches = AcceptanceWriter.Batches(toWrite, _writer.RequirementsPerCall, AcceptanceWriter.MaxCallChars, u => AcceptanceWriter.UnitBlockFor(app, u).Length);
         var written = 0;
         foreach (var batch in batches)
         {
@@ -252,20 +262,37 @@ public sealed class AcceptanceService
         }
 
         // ── build and run ──
+        var ordered = tests.Values.OrderBy(t => t.Ref, StringComparer.Ordinal).ToList();
         var execution = tests.Count == 0
             ? new AcceptanceExecution(new Dictionary<string, ExecutedTest>(), null, "")
+            : maven is null
+            ? await PythonAcceptanceRunner.RunAsync(app.Files, ordered,
+                new PythonBuild(
+                    async (backend, token) =>
+                    {
+                        using var slot = await GateExecutorPool.Shared.AcquireAsync(token, _ => Task.CompletedTask);
+                        return await PythonRunner.PrepareAsync(backend, token);
+                    },
+                    async (backend, args, token) =>
+                    {
+                        using var slot = await GateExecutorPool.Shared.AcquireAsync(token, _ => Task.CompletedTask);
+                        return await PythonRunner.RunInVenvAsync(backend, args, token);
+                    }),
+                (done, total) => _bus.Progress(busRunId, agent, "acceptance", done, total),
+                line => _bus.Log(busRunId, agent, "acceptance", line),
+                ct)
             : await AcceptanceRunner.RunAsync(app.Files, app.BasePackage,
-                tests.Values.OrderBy(t => t.Ref, StringComparer.Ordinal).ToList(),
+                ordered,
                 new JavaBuild(
                     async (sources, token) =>
                     {
                         using var slot = await GateExecutorPool.Shared.AcquireAsync(token, _ => Task.CompletedTask);
-                        return await maven.CompileAsync(new MavenClient.CompileRequest(sources), token);
+                        return await maven!.CompileAsync(new MavenClient.CompileRequest(sources), token);
                     },
                     async (artifact, args, token) =>
                     {
                         using var slot = await GateExecutorPool.Shared.AcquireAsync(token, _ => Task.CompletedTask);
-                        return await maven.TestAsync(new MavenClient.TestRequest(artifact, args, TimeoutMs: BatchTimeoutMs), token);
+                        return await maven!.TestAsync(new MavenClient.TestRequest(artifact, args, TimeoutMs: BatchTimeoutMs), token);
                     }),
                 (done, total) => _bus.Progress(busRunId, agent, "acceptance", done, total),
                 line => _bus.Log(busRunId, agent, "acceptance", line),
@@ -302,7 +329,7 @@ public sealed class AcceptanceService
             .AppendLine();
         transcript.AppendLine(execution.Log).AppendLine();
         foreach (var t in tests.Values.OrderBy(t => t.Ref, StringComparer.Ordinal))
-            transcript.AppendLine($"=== {t.Ref} · {AcceptanceRules.TestPath(app.BasePackage, t.ClassName)} ===").AppendLine(t.Source);
+            transcript.AppendLine($"=== {t.Ref} · {AcceptanceRules.TestPathFor(app.TargetStack, app.BasePackage, t.ClassName)} ===").AppendLine(t.Source);
         string? logUri = null;
         try { logUri = await blob.PutTextAsync(bucket, $"assemblies/{row.Id:N}/acceptance-{runId:N}.log", transcript.ToString(), "text/plain", ct); }
         catch (Exception ex) when (ex is not OperationCanceledException) { _log.LogWarning(ex, "Acceptance log could not be stored for {Assembly}", row.Id); }
