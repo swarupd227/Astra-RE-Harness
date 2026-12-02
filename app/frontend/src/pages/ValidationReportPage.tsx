@@ -121,11 +121,11 @@ export function ValidationReportPage() {
     enabled: !!scaffold.data?.specId,
   });
   const sourceLanguage = spec.data?.subroutine?.sourceLanguage?.toLowerCase() ?? null;
+  // A workbook routine generated as React + Python has the real workbook equivalence gate; other packages from these
+  // languages have none yet, and the button says so in one line.
   const equivalenceDisabledReason = sourceLanguage && EQUIVALENCE_SMOKE_ONLY_LANGUAGES.has(sourceLanguage)
-    ? `For ${prettySchema(sourceLanguage)} sources this only smoke-tests that the reference ` +
-      `sidecar is reachable (a hardcoded example, unrelated to this code unit) — not real ` +
-      `equivalence against this scaffold's generated code. No per-unit ${prettySchema(sourceLanguage)} ` +
-      `equivalence harness exists yet.`
+    && scaffold.data?.targetPlatform !== 'react-python'
+    ? `Equivalence is not available for ${prettySchema(sourceLanguage)} packages on this target yet.`
     : undefined;
 
   const refetchRuns = () => queryClient.invalidateQueries({ queryKey: ['validation', id] });
