@@ -549,12 +549,19 @@ public sealed class IngestPipeline
                 corpus.Id, pointed.Id, priorVersion.Id);
         }
 
-        var priorIndex = new Dictionary<(string Path, string Name), (Subroutine Sub, SourceFile File)>();
+        // Keyed by file, name AND which occurrence of that name it is in the file (in line order). One file can hold
+        // two units of the same name (an abstract `withdraw` in Account and its body in Bank); keyed by name alone the
+        // second overwrote the first and both new units inherited the one spec.
+        var priorIndex = new Dictionary<(string Path, string Name, int Nth), (Subroutine Sub, SourceFile File)>();
         if (priorVersion is not null)
         {
             foreach (var f in priorVersion.Files)
-                foreach (var s in f.Subroutines)
-                    priorIndex[(f.RelativePath, s.Name)] = (s, f);
+            {
+                var priorSubs = f.Subroutines.ToList();
+                var priorNth = NthOccurrence(priorSubs.Select(s => (s.Name, s.LineStart)).ToList());
+                for (var i = 0; i < priorSubs.Count; i++)
+                    priorIndex[(f.RelativePath, priorSubs[i].Name, priorNth[i])] = (priorSubs[i], f);
+            }
         }
 
         // Load all prior specs that could be affected.
@@ -634,7 +641,7 @@ public sealed class IngestPipeline
             await _db.SaveChangesAsync(ct);
 
             // Parse + reconcile each new subroutine.
-            var seenPriorKeys = new HashSet<(string, string)>();
+            var seenPriorKeys = new HashSet<(string, string, int)>();
             var outcomes = await ParseFilesAsync(newFileRows.Select(r => r.Incoming).ToList(), warnings, ct);
             Report("persisting", "Recording the routines and carrying specs forward");
 
@@ -672,8 +679,12 @@ public sealed class IngestPipeline
                     continue;
                 }
 
-                foreach (var sub in outcome.Subroutines)
+                var newSubs = outcome.Subroutines.ToList();
+                var newNth = NthOccurrence(newSubs.Select(s => (s.Name, s.LineStart)).ToList());
+                var subIndex = -1;
+                foreach (var sub in newSubs)
                 {
+                    subIndex++;
                     var newSubId = Guid.NewGuid();
                     var commonRefs = JsonSerializer.Serialize(sub.CommonBlockRefs);
                     var calls = JsonSerializer.Serialize(sub.CalledSubroutines);
@@ -694,7 +705,7 @@ public sealed class IngestPipeline
                     _db.Subroutines.Add(newSub);
                     totalSubs++;
 
-                    var key = (fileRow.RelativePath, sub.Name);
+                    var key = (fileRow.RelativePath, sub.Name, newNth[subIndex]);
                     seenPriorKeys.Add(key);
 
                     if (!priorIndex.TryGetValue(key, out var prior)) continue;
@@ -769,9 +780,9 @@ public sealed class IngestPipeline
 
             // Any prior-version subroutines that didn't reappear in the new
             // version → their specs are superseded with reason "removed".
-            foreach (var ((path, name), prior) in priorIndex)
+            foreach (var ((path, name, nth), prior) in priorIndex)
             {
-                if (seenPriorKeys.Contains((path, name))) continue;
+                if (seenPriorKeys.Contains((path, name, nth))) continue;
                 if (!priorSpecs.TryGetValue(prior.Sub.Id, out var priorSpec)) continue;
                 if (priorSpec.State == "SUPERSEDED") continue;
 
@@ -1037,6 +1048,23 @@ public sealed class IngestPipeline
         await _db.Subroutines.Where(s => fileIds.Contains(s.SourceFileId)).ExecuteDeleteAsync(ct);
         await _db.SourceFiles.Where(f => f.SourceVersionId == versionId).ExecuteDeleteAsync(ct);
         await _db.SourceVersions.Where(v => v.Id == versionId).ExecuteDeleteAsync(ct);
+    }
+
+    /// <summary>
+    /// For each unit, how many units of the same name come before it in its file, in line order (0 for the first).
+    /// Pairs same-named units of one file across versions one to one instead of collapsing them.
+    /// </summary>
+    internal static int[] NthOccurrence(IReadOnlyList<(string Name, int LineStart)> units)
+    {
+        var result = new int[units.Count];
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var i in Enumerable.Range(0, units.Count).OrderBy(i => units[i].LineStart).ThenBy(i => i))
+        {
+            counts.TryGetValue(units[i].Name, out var n);
+            result[i] = n;
+            counts[units[i].Name] = n + 1;
+        }
+        return result;
     }
 
     /// <summary>
