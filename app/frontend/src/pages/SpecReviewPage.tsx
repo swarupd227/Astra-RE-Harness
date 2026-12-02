@@ -12,6 +12,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
 import { clsx } from 'clsx';
 import { AlertTriangle, ArrowLeft, ArrowRight, Bell, BellOff, Code2, Cog, History, MessageSquare, ShieldCheck } from 'lucide-react';
+import { checkCitations } from '@/lib/citationCheck';
 import { api, ApiError, claimPathFor, commentsApi, notificationsApi, type ClaimReview, type SpecClaim } from '@/lib/api';
 import { conversationsApi } from '@/lib/conversations';
 import { useTheme } from '@/theme';
@@ -667,6 +668,11 @@ export function SpecReviewPage() {
         onClose={() => setSignOpen(false)}
         onConfirm={onSign}
         preconditionFailures={preconditionFailures}
+        citationCheck={checkCitations(
+          sp.spec as unknown as Record<string, unknown>,
+          { lineStart: s.lineStart, lineEnd: s.lineEnd },
+          source.data?.lineCount ?? s.file?.lineCount,
+        )}
       />
     </div>
   );

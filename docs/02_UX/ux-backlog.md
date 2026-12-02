@@ -488,10 +488,14 @@ E11. **(Done)** **"@Override" shown as the signature** under the unit name inste
 E12. **(Done)** **"Extract spec" three times on one screen** (button, stepper, Up next card) — keep the button. The Up
      next card now explains the step and points at the button instead of offering it again; the stepper keeps its label.
 E13. **Java summary mixes behaviour with upgrade advice** ("For Java 21 + Spring Boot 3, no breaking changes…") — the Java
-     prompt is an upgrade prompt; behaviour first, migration notes in their own section.
+     prompt is an upgrade prompt; behaviour first, migration notes in their own section. **Prompt changed (java-extract
+     v1.1):** summary and invariants are behaviour only; upgrade advice stays in its own sections. Live with the next API
+     restart, then checked by a test extraction.
 E14. **(Done)** **Provider shown twice** on the draft spec and spec review (call strip + provider card). Next to the call
      strip the card shows only its trust chips, read from the same call (it used to show the platform default).
-E15. **Line ranges disagree** — code unit L42–53, spec "lines 43-53".
+E15. **Line ranges disagree** — code unit L42–53, spec "lines 43-53". Cause found: the prompt sent the whole file without
+     line numbers and never said which lines are the unit, so the model counted. **Prompt changed (all languages):** the
+     source is numbered ("42| …") and a note says "`withdraw` is lines 42–53 … cite those numbers". Same for E19.
 E16. **(Done)** **Routing asks nothing** — "Route to SME for review" goes straight through: offer the reviewer (assignment
      now exists) and confirm "Sent to <who>". A Reviewer picker ("Any SME" + the Users directory) sits beside the
      button (label unchanged); a named reviewer is assigned after routing, the review page says "Sent for review to
@@ -512,7 +516,10 @@ E23. **(Done)** **Open questions are "answered" by overwriting the question** (E
      same box) — give questions an Answer field that keeps the question. "Resolve in spec" now opens an empty answer box;
      the saved text is the question, then "Answer: …" (still an `edit`, so sign-off counts it), and the card shows the
      answer under the question. "Save" keeps its label (the demo path clicks it).
-E24. **Citation-integrity check only checks that lines exist**, not that they hold the claim (see E19).
+E24. **(Done)** **Citation-integrity check only checks that lines exist**, not that they hold the claim (see E19). Worse:
+     the box was hard-coded green and checked nothing. It now reads every citation: ranges that do not exist fail it,
+     ranges outside the unit's lines are listed as a warning (the signed Java `withdraw` spec has 12 of 29 outside
+     L42–53), and it says plainly that whether the lines support the claim is the reviewer's check.
 E25. **(Done)** **Sign dialog does not fit a narrow window** — its Sign button sits below the viewport and the dialog does
      not scroll. The dialog is now at most 92 % of the window high and scrolls inside.
 E26. **(Done)** **Java project defaults to ".NET 10"**, which cannot build Java; every stack card says "No Java archetype…" and Java
@@ -529,6 +536,7 @@ answered), signed, code generated (6 files, .NET 10), Build passed, Quality pass
 E30. **(Done)** **"Next: Survey the patterns, then extract specs"** for a 25-unit project — the survey is an Admin step
      and overkill here; under 50 units Home now says "Extract specs for the 25 code units".
 E32. **20 claims for a 9-line function** — six side-effect claims restate the invariants; the reviewer reads it twice.
+     **Prompt changed (all languages):** "state each fact once … coverage targets are upper bounds, not quotas".
 E33. **Spec review does not refresh after the thread acts** — "Accept every claim except …" was done (13 accepted) but the
      page said 0 / 20 until reloaded.
 E34. **(Done)** **Code generation shows "0 files so far" for ~85 s** with no sign of life. The model answers in one

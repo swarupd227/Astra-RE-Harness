@@ -3,6 +3,61 @@ import { CheckCircle2, X, ShieldCheck, AlertTriangle } from 'lucide-react';
 import { Button } from '@/components/Button';
 import { useModalA11y } from '@/hooks/useModalA11y';
 import type { SpecResponse } from '@/lib/api';
+import type { CitationCheck } from '@/lib/citationCheck';
+
+function CitationCheckSection({ check }: { check?: CitationCheck }) {
+  const caveat = 'This checks where each citation points, not whether those lines say what the claim says — that is your review.';
+  if (!check) {
+    return (
+      <section className="rounded-lg border border-line-subtle bg-sunken/60 p-3" data-testid="citation-check">
+        <p className="text-micro font-medium uppercase tracking-wider text-ink-secondary">Citations</p>
+        <p className="mt-1 text-caption text-ink-secondary">
+          Not checked here — open the spec review to see where each citation points.
+        </p>
+      </section>
+    );
+  }
+  const problems = check.invalid.length > 0;
+  const warnings = !problems && check.outsideUnit.length > 0;
+  // Literal class names: Tailwind only generates classes it can see in the source.
+  const box = problems
+    ? 'border-status-fail/30 bg-status-fail/10'
+    : warnings
+      ? 'border-status-warn/30 bg-status-warn/10'
+      : 'border-status-ok/30 bg-status-ok/10';
+  const ink = problems ? 'text-status-fail' : warnings ? 'text-status-warn' : 'text-status-ok';
+  const list = problems ? check.invalid : check.outsideUnit;
+  return (
+    <section className={`rounded-lg border p-3 ${box}`} data-testid="citation-check">
+      <div className="flex items-start gap-2">
+        {problems || warnings ? (
+          <AlertTriangle className={`mt-0.5 h-4 w-4 ${ink}`} aria-hidden="true" />
+        ) : (
+          <CheckCircle2 className="mt-0.5 h-4 w-4 text-status-ok" aria-hidden="true" />
+        )}
+        <div>
+          <p className={`text-micro font-medium uppercase tracking-wider ${ink}`}>Citations</p>
+          <p className="mt-1 text-caption text-ink-primary">
+            {check.total === 0
+              ? 'No claim cites a line.'
+              : problems
+                ? `${check.invalid.length} of ${check.total} citation${check.total === 1 ? '' : 's'} point at lines that do not exist in the file:`
+                : warnings
+                  ? `All ${check.total} citations exist; ${check.outsideUnit.length} point outside this code unit's lines — check they belong:`
+                  : `All ${check.total} citations exist and lie within this code unit.`}
+          </p>
+          {list.length > 0 && (
+            <ul className="mt-1 list-disc space-y-0.5 pl-5 font-mono text-caption text-ink-primary">
+              {list.slice(0, 6).map((f) => <li key={f}>{f}</li>)}
+              {list.length > 6 && <li className="text-ink-tertiary">…and {list.length - 6} more</li>}
+            </ul>
+          )}
+          <p className="mt-1 text-caption text-ink-tertiary">{caveat}</p>
+        </div>
+      </div>
+    </section>
+  );
+}
 
 /** The modal only needs the spec's id and the source version its sentence binds to. */
 export type SignOffSpec = Pick<SpecResponse, 'id' | 'sourceVersionId'>;
@@ -18,12 +73,15 @@ export function SignOffModal({
   onClose,
   onConfirm,
   preconditionFailures,
+  citationCheck,
 }: {
   spec: SignOffSpec | null;
   open: boolean;
   onClose: () => void;
   onConfirm: (sentence: string) => Promise<void>;
   preconditionFailures: string[];
+  /** The spec's citations checked against the file and the unit; absent where the caller cannot see the unit. */
+  citationCheck?: CitationCheck;
 }) {
   const [agreed, setAgreed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -94,20 +152,8 @@ export function SignOffModal({
         </header>
 
         <div className="space-y-4 px-6 py-5">
-          {/* Citation integrity check */}
-          <section className="rounded-lg border border-status-ok/30 bg-status-ok/10 p-3">
-            <div className="flex items-start gap-2">
-              <CheckCircle2 className="mt-0.5 h-4 w-4 text-status-ok" aria-hidden="true" />
-              <div>
-                <p className="text-micro font-medium uppercase tracking-wider text-status-ok">
-                  Citation integrity
-                </p>
-                <p className="mt-1 text-caption text-ink-primary">
-                  Every citation resolves to a valid source line range.
-                </p>
-              </div>
-            </div>
-          </section>
+          {/* Citation check: what the citations actually are, not a fixed green box (E24). */}
+          <CitationCheckSection check={citationCheck} />
 
           {/* Preconditions */}
           {blocked && (
