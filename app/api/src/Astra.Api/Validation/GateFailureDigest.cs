@@ -312,6 +312,10 @@ public sealed record GateFailureDigest(
                     "unchecked((int)0x8000000F).",
         "CS1620" =>"The callee declares that parameter `ref` (or `out`): pass the argument with the same keyword, from a " +
                     "variable (declare a local when the source passed an expression).",
+        "CS1525" when message.Contains("'ref'", StringComparison.Ordinal) =>
+                    "`ref` is not an expression: it goes only before an argument in a call or on a parameter. Never write " +
+                    "`= ref x` as a parameter default or field initialiser; a stub parameter is `ref T name` with no default " +
+                    "(add an overload for callers that omit it).",
         "CS0102" => "The type declares that member twice (often once in a part and once in a stub): keep one declaration.",
         _ => null,
     };

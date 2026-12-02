@@ -42,11 +42,28 @@ public sealed class CompileValidator
         "CS0426", "CS0513", "CS0534", "CS0535", "CS0542", "CS0721", "CS0722", "CS0738", "CS1100", "CS1737", "CS1741",
     };
 
-    /// <summary>True when every C# error in the log is a declaration error (see <see cref="DeclarationErrorCodes"/>).</summary>
+    /// <summary>
+    /// Syntax errors: when any file fails to parse, csc reports only these and binds nothing, so a "1 error" build with
+    /// one of them says nothing about the bodies (seen live: one CS1525 in a stub hid 85 body errors).
+    /// </summary>
+    public static readonly HashSet<string> SyntaxErrorCodes = new(StringComparer.Ordinal)
+    {
+        "CS1001", "CS1002", "CS1003", "CS1004", "CS1007", "CS1008", "CS1009", "CS1010", "CS1011", "CS1012", "CS1013",
+        "CS1014", "CS1015", "CS1017", "CS1018", "CS1019", "CS1020", "CS1021", "CS1022", "CS1024", "CS1025", "CS1026",
+        "CS1027", "CS1028", "CS1029", "CS1031", "CS1032", "CS1035", "CS1036", "CS1037", "CS1038", "CS1039", "CS1040",
+        "CS1041", "CS1043", "CS1044", "CS1055", "CS1056", "CS1057", "CS1513", "CS1514", "CS1515", "CS1517", "CS1519",
+        "CS1520", "CS1521", "CS1524", "CS1525", "CS1526", "CS1527", "CS1528", "CS1529", "CS1553", "CS1576", "CS1597",
+        "CS8124", "CS8641",
+    };
+
+    /// <summary>
+    /// True when every C# error in the log is one that stops csc before it checks method bodies: a declaration error
+    /// (<see cref="DeclarationErrorCodes"/>) or a syntax error (<see cref="SyntaxErrorCodes"/>).
+    /// </summary>
     public static bool DeclarationErrorsOnly(string log)
     {
         var codes = System.Text.RegularExpressions.Regex.Matches(log, @"error (CS\d{4})").Select(m => m.Groups[1].Value).ToList();
-        return codes.Count > 0 && codes.All(DeclarationErrorCodes.Contains);
+        return codes.Count > 0 && codes.All(c => DeclarationErrorCodes.Contains(c) || SyntaxErrorCodes.Contains(c));
     }
 
     public static (int Errors, int Warnings) CountDiagnostics(string log)

@@ -29,6 +29,16 @@ public class AutoFixScoringTests
     }
 
     [Fact]
+    public void A_build_stopped_at_a_syntax_error_counts_as_masked()
+    {
+        Assert.True(Astra.Api.Validation.CompileValidator.DeclarationErrorsOnly(
+            "src/Stubs/Units/cLookup.Part3.cs(20,27): error CS1525: Invalid expression term 'ref'"));
+        Assert.False(Astra.Api.Validation.CompileValidator.DeclarationErrorsOnly(
+            "src/A.cs(1,1): error CS1525: x\nsrc/B.cs(2,2): error CS1503: Argument 1: cannot convert"));
+        Assert.NotNull(Astra.Api.Validation.GateFailureDigest.CompileFix("CS1525", "Invalid expression term 'ref'"));
+    }
+
+    [Fact]
     public void A_passed_build_outranks_any_failed_one()
     {
         Assert.True(AutoFixService.Scoring(Compile("PASSED", 0)) > AutoFixService.Scoring(Compile("FAILED", 0)));
