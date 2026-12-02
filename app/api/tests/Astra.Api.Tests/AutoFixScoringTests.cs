@@ -39,6 +39,17 @@ public class AutoFixScoringTests
     }
 
     [Fact]
+    public void Any_failed_build_without_a_body_error_counts_as_masked_even_for_an_unlisted_code()
+    {
+        Assert.True(Astra.Api.Validation.CompileValidator.DeclarationErrorsOnly(
+            "src/Stubs/Units/A.Part3.cs(4,11): error CS8955: Source file can not contain both file-scoped and normal namespace declarations."));
+        Assert.True(Astra.Api.Validation.CompileValidator.DeclarationErrorsOnly("src/A.cs(1,1): error CS9999: something new"));
+        Assert.False(Astra.Api.Validation.CompileValidator.DeclarationErrorsOnly(
+            "src/A.cs(1,1): error CS9999: x\nsrc/B.cs(2,2): error CS1061: 'T' does not contain a definition for 'M'"));
+        Assert.False(Astra.Api.Validation.CompileValidator.DeclarationErrorsOnly("Build succeeded."));
+    }
+
+    [Fact]
     public void A_passed_build_outranks_any_failed_one()
     {
         Assert.True(AutoFixService.Scoring(Compile("PASSED", 0)) > AutoFixService.Scoring(Compile("FAILED", 0)));

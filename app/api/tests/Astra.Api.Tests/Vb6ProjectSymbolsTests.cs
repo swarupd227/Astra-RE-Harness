@@ -6,6 +6,20 @@ namespace Astra.Api.Tests;
 /// <summary>A unit converted alone is told where the project's other names live, and parts never declare a member twice.</summary>
 public class Vb6ProjectSymbolsTests
 {
+    [Fact]
+    public void A_file_mixing_file_scoped_and_block_namespaces_gets_one_block_around_it()
+    {
+        var f = new FaithfulConversion.PackageFile("src/Stubs/Units/A.cs", "csharp",
+            "// stub\nnamespace Faithful.Vb6App;\n\nnamespace AdvancedLookup\n{\n    public partial class AdvLookup { }\n}\n", []);
+        var fixedFile = FaithfulParts.FixMixedNamespaces(f).Content;
+        var tree = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(fixedFile);
+        Assert.Empty(tree.GetDiagnostics());
+        Assert.DoesNotContain("namespace Faithful.Vb6App;", fixedFile);
+        Assert.Contains("class AdvLookup", fixedFile);
+        var plain = f with { Content = "namespace Faithful.Vb6App;\npublic class B { }\n" };
+        Assert.Equal(plain.Content, FaithfulParts.FixMixedNamespaces(plain).Content);
+    }
+
     private const string ScheduleMod = """
         Attribute VB_Name = "ScheduleMod"
         Option Explicit

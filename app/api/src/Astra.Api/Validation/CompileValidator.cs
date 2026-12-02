@@ -53,17 +53,42 @@ public sealed class CompileValidator
         "CS1027", "CS1028", "CS1029", "CS1031", "CS1032", "CS1035", "CS1036", "CS1037", "CS1038", "CS1039", "CS1040",
         "CS1041", "CS1043", "CS1044", "CS1055", "CS1056", "CS1057", "CS1513", "CS1514", "CS1515", "CS1517", "CS1519",
         "CS1520", "CS1521", "CS1524", "CS1525", "CS1526", "CS1527", "CS1528", "CS1529", "CS1553", "CS1576", "CS1597",
-        "CS8124", "CS8641",
+        "CS8124", "CS8641", "CS8955",
     };
 
     /// <summary>
-    /// True when every C# error in the log is one that stops csc before it checks method bodies: a declaration error
-    /// (<see cref="DeclarationErrorCodes"/>) or a syntax error (<see cref="SyntaxErrorCodes"/>).
+    /// Errors csc reports only while binding method bodies (names, members, conversions, arguments, flow). csc binds
+    /// bodies only once parsing and declarations are error-free, so a failed build with none of these never reached
+    /// the bodies — whatever its declaration or syntax error is called (listing those one by one kept missing codes:
+    /// CS0426, CS1741, CS1525, CS8955 each hid 80–280 body errors live).
+    /// </summary>
+    public static readonly HashSet<string> BodyErrorCodes = new(StringComparer.Ordinal)
+    {
+        "CS0019", "CS0020", "CS0021", "CS0023", "CS0026", "CS0029", "CS0030", "CS0031", "CS0034", "CS0039", "CS0103",
+        "CS0117", "CS0118", "CS0119", "CS0120", "CS0121", "CS0122", "CS0123", "CS0127", "CS0128", "CS0131", "CS0133",
+        "CS0136", "CS0139", "CS0149", "CS0150", "CS0152", "CS0153", "CS0154", "CS0155", "CS0156", "CS0157", "CS0159",
+        "CS0161", "CS0163", "CS0165", "CS0170", "CS0173", "CS0175", "CS0176", "CS0188", "CS0191", "CS0192", "CS0198",
+        "CS0199", "CS0200", "CS0201", "CS0202", "CS0206", "CS0212", "CS0221", "CS0229", "CS0236", "CS0244", "CS0254",
+        "CS0266", "CS0269", "CS0270", "CS0305", "CS0306", "CS0307", "CS0308", "CS0310", "CS0311", "CS0314", "CS0411",
+        "CS0428", "CS0445", "CS0446", "CS0457", "CS0463", "CS0570", "CS0571", "CS0572", "CS0619", "CS0664", "CS0716",
+        "CS0815", "CS0819", "CS0820", "CS0821", "CS0826", "CS0828", "CS1061", "CS1501", "CS1502", "CS1503", "CS1510",
+        "CS1593", "CS1594", "CS1612", "CS1615", "CS1620", "CS1628", "CS1636", "CS1643", "CS1648", "CS1654", "CS1656",
+        "CS1660", "CS1661", "CS1662", "CS1673", "CS1674", "CS1676", "CS1678", "CS1686", "CS1688", "CS1729", "CS1739",
+        "CS1740", "CS1744", "CS1929", "CS1936", "CS1940", "CS1941", "CS1942", "CS1955", "CS1977", "CS4008", "CS4033",
+        "CS7036", "CS8130", "CS8131", "CS8133", "CS8135", "CS8166", "CS8167", "CS8168", "CS8170", "CS8173", "CS8174",
+        "CS8175", "CS8198", "CS8208", "CS8210", "CS8320", "CS8352", "CS8353", "CS8506", "CS8510", "CS8520", "CS8598",
+        "CS8917",
+    };
+
+    /// <summary>
+    /// True when a failed build stopped before csc checked method bodies: it has errors, and none of them is a body
+    /// error (<see cref="BodyErrorCodes"/>) — typically declaration (<see cref="DeclarationErrorCodes"/>) or syntax
+    /// (<see cref="SyntaxErrorCodes"/>) errors. Its error count says nothing about how far from green it is.
     /// </summary>
     public static bool DeclarationErrorsOnly(string log)
     {
         var codes = System.Text.RegularExpressions.Regex.Matches(log, @"error (CS\d{4})").Select(m => m.Groups[1].Value).ToList();
-        return codes.Count > 0 && codes.All(c => DeclarationErrorCodes.Contains(c) || SyntaxErrorCodes.Contains(c));
+        return codes.Count > 0 && !codes.Any(BodyErrorCodes.Contains);
     }
 
     public static (int Errors, int Warnings) CountDiagnostics(string log)

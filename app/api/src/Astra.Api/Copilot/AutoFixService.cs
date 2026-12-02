@@ -338,8 +338,8 @@ public sealed class AutoFixService
 
     /// <summary>Bumped whenever <see cref="Scoring"/> changes meaning: a best recorded under another scoring is ignored
     /// (scores are not comparable across versions — v1 ranked a declaration-error-only build as nearly green, v2 a
-    /// syntax-error-only one).</summary>
-    internal const int ScoringVersion = 3;
+    /// syntax-error-only one, v3 one whose error code was on neither list).</summary>
+    internal const int ScoringVersion = 4;
 
     private sealed record PersistedBest(int Score, string SnapshotUri, int ScoringVersion = 1);
 

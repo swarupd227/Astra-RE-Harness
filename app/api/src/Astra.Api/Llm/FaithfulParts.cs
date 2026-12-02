@@ -28,7 +28,7 @@ public static class FaithfulParts
     /// <param name="ownClass">The unit's own class: a stub file never declares it (another part writes the real members).</param>
     public static List<FaithfulConversion.PackageFile> Dedupe(IReadOnlyList<FaithfulConversion.PackageFile> files, string? ownClass = null)
     {
-        files = UnqualifyTopLevelTypes(HoistSelfNamedConstants(files.Select(f => RewriteFunctionNameReturns(RewriteVb6Calls(DropForbiddenStubTypes(f, ownClass)))).ToList()));
+        files = UnqualifyTopLevelTypes(HoistSelfNamedConstants(files.Select(f => RewriteFunctionNameReturns(RewriteVb6Calls(FixMixedNamespaces(DropForbiddenStubTypes(f, ownClass))))).ToList()));
         var seenMembers = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);   // type → member keys
         var typesWithAttributes = new HashSet<string>(StringComparer.Ordinal);
         var enums = new HashSet<string>(StringComparer.Ordinal);   // enums already declared (an enum cannot be partial)
@@ -423,6 +423,25 @@ public static class FaithfulParts
             if (id.Ancestors().Any(a => a is LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax)) continue;
             yield return id;
         }
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex FileScopedNamespace = new(
+        @"^[ \t]*namespace[ \t]+([\w.]+)[ \t]*;[ \t]*\r?$", System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static readonly System.Text.RegularExpressions.Regex BlockNamespace = new(
+        @"^[ \t]*namespace[ \t]+[\w.]+\s*\{", System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>
+    /// A file may not mix <c>namespace X;</c> with <c>namespace Y { }</c> (CS8955, a declaration error that stops the
+    /// whole build): the file-scoped line becomes a block around the rest of the file, so Y nests inside X as written.
+    /// </summary>
+    internal static FaithfulConversion.PackageFile FixMixedNamespaces(FaithfulConversion.PackageFile f)
+    {
+        if (!f.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) return f;
+        var scoped = FileScopedNamespace.Match(f.Content);
+        if (!scoped.Success || !BlockNamespace.IsMatch(f.Content)) return f;
+        var content = f.Content.Remove(scoped.Index, scoped.Length).Insert(scoped.Index, $"namespace {scoped.Groups[1].Value}\n{{");
+        return f with { Content = content.TrimEnd() + "\n}\n" };
     }
 
     private static readonly System.Text.RegularExpressions.Regex FileGetCall =
