@@ -472,13 +472,112 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
     /// one that is cut off is unfinished JSON. This path gets headroom, whatever the global default is.</summary>
     private int ArchetypeMaxTokens => Math.Max(_opts.MaxOutputTokens, 24576);
 
+    /// <summary>How long a streamed answer may go without a single new line before the call counts as stalled.</summary>
+    internal static readonly TimeSpan StallAfter = TimeSpan.FromMinutes(2);
+    internal const int StallRetries = 2;
+
+    private sealed class StalledException(string message) : Exception(message);
+
+    /// <summary>
+    /// The archetype package call, streamed: the text arrives as it is written, so a call the provider holds without
+    /// answering (seen on the Foundry route: no first byte for 20 minutes while other calls answered in a second) is told
+    /// apart from a long answer. No new line for <see cref="StallAfter"/> cancels that attempt; it is sent again up to
+    /// <see cref="StallRetries"/> times before the failure is reported with the reason.
+    /// </summary>
     private async Task<(string RawJson, int InputTokens, int OutputTokens)> CallAnthropicAsync(
         string systemPrompt, string userPrompt, CancellationToken ct)
     {
-        var requestBody = new Dictionary<string, object?>
+        var requestJson = JsonSerializer.Serialize(ArchetypeRequest(systemPrompt, userPrompt));
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return await StreamArchetypeAnswerAsync(requestJson, ct);
+            }
+            catch (StalledException ex)
+            {
+                if (attempt >= StallRetries)
+                    throw new InvalidOperationException($"The model service stopped answering ({ex.Message}); tried {attempt + 1} times.");
+                _logger.LogWarning("Scaffold model call stalled ({Reason}); sending it again ({Attempt}/{Max})", ex.Message, attempt + 1, StallRetries);
+            }
+        }
+    }
+
+    private async Task<(string RawJson, int InputTokens, int OutputTokens)> StreamArchetypeAnswerAsync(string requestJson, CancellationToken ct)
+    {
+        using var stall = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        stall.CancelAfter(StallAfter);
+        using var req = AnthropicRoute.Prepare(_opts, requestJson, acceptJson: false);
+        HttpResponseMessage resp;
+        try
+        {
+            resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, stall.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new StalledException($"no answer within {StallAfter.TotalMinutes:0} minutes");
+        }
+        using (resp)
+        {
+            if (!resp.IsSuccessStatusCode)
+            {
+                var upstream = await resp.Content.ReadAsStringAsync(ct);
+                throw new InvalidOperationException($"Anthropic returned {(int)resp.StatusCode}: {Truncate(upstream, 400)}");
+            }
+            var text = new StringBuilder(64 * 1024);
+            int inT = 0, outT = 0;
+            await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            string? eventType = null;
+            while (true)
+            {
+                stall.CancelAfter(StallAfter);                         // every line restarts the clock
+                string? line;
+                try { line = await reader.ReadLineAsync(stall.Token); }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    throw new StalledException($"no new text for {StallAfter.TotalMinutes:0} minutes after {text.Length:N0} characters");
+                }
+                if (line is null) break;
+                if (line.Length == 0) { eventType = null; continue; }
+                if (line.StartsWith("event:", StringComparison.Ordinal)) { eventType = line[6..].Trim(); continue; }
+                if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+                var json = line[5..].Trim();
+                if (json.Length == 0) continue;
+                JsonElement ev;
+                try { using var doc = JsonDocument.Parse(json); ev = doc.RootElement.Clone(); }
+                catch (JsonException) { continue; }
+                switch (ev.TryGetProperty("type", out var tEl) ? tEl.GetString() : eventType)
+                {
+                    case "message_start":
+                        if (ev.TryGetProperty("message", out var msg) && msg.TryGetProperty("usage", out var u0)
+                            && u0.TryGetProperty("input_tokens", out var i0))
+                            inT = i0.GetInt32();
+                        break;
+                    case "content_block_delta":
+                        if (ev.TryGetProperty("delta", out var delta) && AnthropicLlmProvider.DeltaText(delta) is { Length: > 0 } chunk)
+                            text.Append(chunk);
+                        break;
+                    case "message_delta":
+                        if (ev.TryGetProperty("usage", out var u1) && u1.TryGetProperty("output_tokens", out var o1))
+                            outT = o1.GetInt32();
+                        break;
+                    case "error":
+                        throw new InvalidOperationException(ev.TryGetProperty("error", out var e) && e.TryGetProperty("message", out var em)
+                            ? $"Anthropic stream error: {em.GetString()}" : "Anthropic emitted an error event.");
+                }
+            }
+            return (text.ToString(), inT, outT);
+        }
+    }
+
+    private Dictionary<string, object?> ArchetypeRequest(string systemPrompt, string userPrompt)
+    {
+        return new Dictionary<string, object?>
         {
             ["model"] = _opts.Model,
             ["max_tokens"] = ArchetypeMaxTokens,
+            ["stream"] = true,
             ["system"] = new[]
             {
                 new Dictionary<string, object?>
@@ -493,36 +592,6 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
                 new Dictionary<string, object?> { ["role"] = "user", ["content"] = userPrompt },
             },
         };
-        using var req = AnthropicRoute.Prepare(_opts, JsonSerializer.Serialize(requestBody), acceptJson: true);
-
-        using var resp = await _http.SendAsync(req, ct);
-        var body = await resp.Content.ReadAsStringAsync(ct);
-        if (!resp.IsSuccessStatusCode)
-            throw new InvalidOperationException($"Anthropic returned {(int)resp.StatusCode}: {Truncate(body, 400)}");
-
-        using var doc = JsonDocument.Parse(body);
-        var root = doc.RootElement;
-
-        int inT = 0, outT = 0;
-        if (root.TryGetProperty("usage", out var usage))
-        {
-            if (usage.TryGetProperty("input_tokens", out var i)) inT = i.GetInt32();
-            if (usage.TryGetProperty("output_tokens", out var o)) outT = o.GetInt32();
-        }
-
-        var sb = new StringBuilder();
-        if (root.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var block in content.EnumerateArray())
-            {
-                if (block.TryGetProperty("type", out var t) && t.GetString() == "text"
-                    && block.TryGetProperty("text", out var txt))
-                {
-                    sb.Append(txt.GetString());
-                }
-            }
-        }
-        return (sb.ToString(), inT, outT);
     }
 
     /// <summary>

@@ -27,7 +27,7 @@ public class SseKeepAliveTests
 
         var text = Encoding.UTF8.GetString(body.ToArray());
         Assert.Contains(SseKeepAlive.Comment, text);
-        Assert.StartsWith("event: stage\n", text);
+        Assert.Contains("event: stage\ndata: {\"step\":1}\n\n", text);  // a beat may come first on a slow machine
         Assert.EndsWith("event: done\ndata: {\"ok\":true}\n\n", text);
         // Every frame is whole: split on the blank line, each is an event or the comment.
         foreach (var frame in text.Split("\n\n", StringSplitOptions.RemoveEmptyEntries))
