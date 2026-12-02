@@ -221,11 +221,13 @@ public static class ScaffoldEndpoints
             ctx.Response.Headers["Connection"] = "keep-alive";
             await ctx.Response.Body.FlushAsync(ct);
 
+            // A long model call sends nothing for minutes; the keep-alive stops App Service cutting the stream at ~230 s.
+            await using var stream = new SseKeepAlive(ctx.Response, ct);
             try
             {
                 await foreach (var evt in pipeline.RunAsync(id, chosenTarget, ct))
                 {
-                    await WriteEventAsync(ctx, evt, ct);
+                    await stream.WriteAsync(Frame(evt), ct);
                 }
             }
             catch (OperationCanceledException) { /* client disconnected */ }
@@ -234,12 +236,12 @@ public static class ScaffoldEndpoints
                 log.LogError(ex, "Scaffold pipeline failed for spec {Id}", id);
                 await Copilot.BackgroundRunService.RevertScaffoldingAsync(
                     ctx.RequestServices.GetRequiredService<IServiceScopeFactory>(), id, log);
-                await WriteEventAsync(ctx, new ExtractionEvent("error", new
+                await stream.WriteAsync(Frame(new ExtractionEvent("error", new
                 {
                     code = "scaffold.unhandled_exception",
                     message = Copilot.BackgroundRunService.Reason(ex),
                     retryable = true,
-                }), ct);
+                })), ct);
             }
         });
 
@@ -557,12 +559,8 @@ public static class ScaffoldEndpoints
         };
     }
 
-    private static async Task WriteEventAsync(HttpContext ctx, ExtractionEvent evt, CancellationToken ct)
-    {
-        var dataJson = JsonSerializer.Serialize(evt.Data, JsonOpts);
-        await ctx.Response.WriteAsync($"event: {evt.Type}\ndata: {dataJson}\n\n", ct);
-        await ctx.Response.Body.FlushAsync(ct);
-    }
+    private static string Frame(ExtractionEvent evt) =>
+        $"event: {evt.Type}\ndata: {JsonSerializer.Serialize(evt.Data, JsonOpts)}\n\n";
 
     private static IResult NotFound(string code) => Results.NotFound(new { error = new { code } });
     private static IResult BadRequest(string code, string message) =>

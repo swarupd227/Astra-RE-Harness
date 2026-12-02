@@ -46,11 +46,13 @@ public static class ExtractionEndpoints
             // Flush immediately so the client knows the stream is open.
             await ctx.Response.Body.FlushAsync(ct);
 
+            // A long model call sends nothing for minutes; the keep-alive stops App Service cutting the stream at ~230 s.
+            await using var stream = new SseKeepAlive(ctx.Response, ct);
             try
             {
                 await foreach (var evt in pipeline.RunAsync(id, ct))
                 {
-                    await WriteEventAsync(ctx, evt, ct);
+                    await stream.WriteAsync(Frame(evt), ct);
                 }
             }
             catch (OperationCanceledException)
@@ -65,12 +67,12 @@ public static class ExtractionEndpoints
                 await BestEffortRevertExtractingAsync(scopeFactory, id, logger);
                 try
                 {
-                    await WriteEventAsync(ctx, new ExtractionEvent("error", new
+                    await stream.WriteAsync(Frame(new ExtractionEvent("error", new
                     {
                         code = "extraction.unhandled_exception",
                         message = ex.Message,
                         retryable = true,
-                    }), ct);
+                    })), ct);
                 }
                 catch { /* response may already be torn down */ }
             }
@@ -147,13 +149,8 @@ public static class ExtractionEndpoints
         return app;
     }
 
-    private static async Task WriteEventAsync(HttpContext ctx, ExtractionEvent evt, CancellationToken ct)
-    {
-        var dataJson = JsonSerializer.Serialize(evt.Data, JsonOpts);
-        var payload = $"event: {evt.Type}\ndata: {dataJson}\n\n";
-        await ctx.Response.WriteAsync(payload, ct);
-        await ctx.Response.Body.FlushAsync(ct);
-    }
+    private static string Frame(ExtractionEvent evt) =>
+        $"event: {evt.Type}\ndata: {JsonSerializer.Serialize(evt.Data, JsonOpts)}\n\n";
 
     /// <summary>
     /// If the subroutine is stuck in EXTRACTING because the client disconnected
