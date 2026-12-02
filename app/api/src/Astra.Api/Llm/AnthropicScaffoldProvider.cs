@@ -575,13 +575,26 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
         }
     }
 
+    /// <summary>The archetype package arrives through a forced tool, so the answer is the package and nothing else. As free
+    /// text a model could spend its whole output reasoning about escaping before writing a single file (seen: 48k tokens
+    /// of prose, no JSON). Same <c>files</c> shape the parser always read.</summary>
+    internal static Dictionary<string, object?> EmitArchetypePackageTool() => new()
+    {
+        ["name"] = "emit_package",
+        ["description"] = "Return the generated package: one entry per file, each with its full, customised content.",
+        ["input_schema"] = FaithfulConversion.EmitPackageTool()["input_schema"],
+    };
+
     private Dictionary<string, object?> ArchetypeRequest(string systemPrompt, string userPrompt)
     {
+        var tool = EmitArchetypePackageTool();
         return new Dictionary<string, object?>
         {
             ["model"] = _opts.Model,
             ["max_tokens"] = ArchetypeMaxTokens,
             ["stream"] = true,
+            ["tools"] = new[] { tool },
+            ["tool_choice"] = new Dictionary<string, object?> { ["type"] = "tool", ["name"] = tool["name"] },
             ["system"] = new[]
             {
                 new Dictionary<string, object?>
