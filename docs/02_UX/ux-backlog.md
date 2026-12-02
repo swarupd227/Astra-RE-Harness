@@ -489,13 +489,17 @@ E12. **(Done)** **"Extract spec" three times on one screen** (button, stepper, U
      next card now explains the step and points at the button instead of offering it again; the stepper keeps its label.
 E13. **Java summary mixes behaviour with upgrade advice** ("For Java 21 + Spring Boot 3, no breaking changes…") — the Java
      prompt is an upgrade prompt; behaviour first, migration notes in their own section. **Prompt changed (java-extract
-     v1.1):** summary and invariants are behaviour only; upgrade advice stays in its own sections. Live with the next API
-     restart, then checked by a test extraction.
+     v1.1):** summary and invariants are behaviour only; upgrade advice stays in its own sections. **Verified:** the
+     `Bank.deposit` summary is pure behaviour. Still open: its modernisation opportunities are about OTHER code (main's
+     switch, the menu, the Account class) — 10 of 16 claims cite outside the unit. Next: upgrade claims only for code
+     inside the unit.
 E14. **(Done)** **Provider shown twice** on the draft spec and spec review (call strip + provider card). Next to the call
      strip the card shows only its trust chips, read from the same call (it used to show the platform default).
 E15. **Line ranges disagree** — code unit L42–53, spec "lines 43-53". Cause found: the prompt sent the whole file without
      line numbers and never said which lines are the unit, so the model counted. **Prompt changed (all languages):** the
      source is numbered ("42| …") and a note says "`withdraw` is lines 42–53 … cite those numbers". Same for E19.
+     **Verified 2026-12-02 on Azure (a97f154):** test extractions of `Bank.deposit` (L31–40) and
+     `Calculator::multiply` (L28–37) — every citation lands on the exact line it describes. E15/E19 done.
 E16. **(Done)** **Routing asks nothing** — "Route to SME for review" goes straight through: offer the reviewer (assignment
      now exists) and confirm "Sent to <who>". A Reviewer picker ("Any SME" + the Users directory) sits beside the
      button (label unchanged); a named reviewer is assigned after routing, the review page says "Sent for review to
@@ -537,6 +541,9 @@ E30. **(Done)** **"Next: Survey the patterns, then extract specs"** for a 25-uni
      and overkill here; under 50 units Home now says "Extract specs for the 25 code units".
 E32. **20 claims for a 9-line function** — six side-effect claims restate the invariants; the reviewer reads it twice.
      **Prompt changed (all languages):** "state each fact once … coverage targets are upper bounds, not quotas".
+     **Not enough (checked 2026-12-02):** `Calculator::multiply` (10 lines) still got 21 claims — six side effects, one
+     per I/O line, plus mandatory object-lifetime/exception/UB sections. Next: the C++ prompt itself — one claim per
+     interaction (prompt + read), and lifetime/UB sections only when there is something non-trivial to say.
 E33. **Spec review does not refresh after the thread acts** — "Accept every claim except …" was done (13 accepted) but the
      page said 0 / 20 until reloaded.
 E34. **(Done)** **Code generation shows "0 files so far" for ~85 s** with no sign of life. The model answers in one
