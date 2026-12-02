@@ -63,7 +63,8 @@ export function SignOffModal({
     >
       <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" />
       <div
-        className="relative w-[640px] max-w-[92vw] overflow-hidden rounded-xl border border-line bg-raised text-ink-primary shadow-e3"
+        // A short or narrow window must still reach the Sign button: the dialog scrolls inside the viewport.
+        className="relative max-h-[92vh] w-[640px] max-w-[92vw] overflow-y-auto rounded-xl border border-line bg-raised text-ink-primary shadow-e3"
         onClick={(e) => e.stopPropagation()}
       >
         <header className="flex items-start justify-between border-b border-line-subtle px-6 py-4">

@@ -55,15 +55,36 @@ export function LiveScaffoldPage() {
   const [done, setDone] = useState<ScaffoldDoneEvent | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  // Bumped by Retry: re-runs the generation effect from a clean slate.
+  const [attempt, setAttempt] = useState(0);
+  // The model answers in one piece after a minute or two, so until the first file arrives the page shows how long it
+  // has been writing instead of a frozen "0 files so far".
+  const [startedAt, setStartedAt] = useState<number>(() => Date.now());
+  const [now, setNow] = useState<number>(() => Date.now());
 
   // Auto-pin to the most-recently-emitted file unless the user clicks one.
   const userPinnedRef = useRef(false);
+
+  useEffect(() => {
+    if (status !== 'streaming') return;
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [status]);
 
   useEffect(() => {
     if (!id) return;
     const controller = new AbortController();
     abortRef.current = controller;
     setStatus('streaming');
+    setStage(null);
+    setFiles(new Map());
+    setOrderedPaths([]);
+    setActivePath(null);
+    setDone(null);
+    setErrorMessage(null);
+    setStartedAt(Date.now());
+    setNow(Date.now());
+    userPinnedRef.current = false;
 
     const liveFiles = new Map<string, LiveFile>();
     const order: string[] = [];
@@ -131,7 +152,13 @@ export function LiveScaffoldPage() {
     });
 
     return () => controller.abort();
-  }, [id, targetStack]);
+  }, [id, targetStack, attempt]);
+
+  const elapsed = Math.max(0, Math.floor((now - startedAt) / 1000));
+  const elapsedText = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, '0')}`;
+  const waitingForModel = status === 'streaming' && orderedPaths.length === 0;
+  // A fetch that dies mid-stream (API restart, dropped connection) is not the model's answer: say so plainly.
+  const lostConnection = !!errorMessage && /network|failed to fetch|aborted|terminated|load failed/i.test(errorMessage);
 
   const treeFiles = useMemo(() =>
     orderedPaths.map((p) => {
@@ -178,6 +205,12 @@ export function LiveScaffoldPage() {
                 {orderedPaths.length} {orderedPaths.length === 1 ? 'file' : 'files'}
                 {status === 'streaming' ? ' so far' : ''}
               </h1>
+              {waitingForModel && (
+                <p className="text-caption text-ink-secondary" data-testid="scaffold-waiting">
+                  {provider?.model ?? 'The model'} is writing the package · {elapsedText} — this usually takes one to
+                  two minutes; files appear here when it answers.
+                </p>
+              )}
             </div>
           </div>
           <div className="flex items-center gap-3">
@@ -199,23 +232,53 @@ export function LiveScaffoldPage() {
               </Button>
             )}
             {status === 'success' && done && (
-              <Button variant="primary" size="sm" onClick={() => navigate(`/scaffolds/${done.scaffoldId}`)}>
-                Open scaffold
-                <ArrowRight className="h-4 w-4" />
-              </Button>
+              <>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => navigate(`/scaffolds/${done.scaffoldId}/validation?start=checks`)}
+                  title="Build the package, write and run its tests, then run the quality checks"
+                  data-testid="scaffold-run-checks"
+                >
+                  Run the checks
+                </Button>
+                <Button variant="primary" size="sm" onClick={() => navigate(`/scaffolds/${done.scaffoldId}`)}>
+                  Open scaffold
+                  <ArrowRight className="h-4 w-4" />
+                </Button>
+              </>
             )}
           </div>
         </div>
       </header>
 
-      <ProviderStrip
-        info={provider as any}
-        latencyMs={done?.latencyMs}
-        tokens={done ? { in: done.inputTokens, out: done.outputTokens } : undefined}
-      />
+      {/* After a failure before the provider answered, "Negotiating provider…" would be a claim that it still is. */}
+      {!(status === 'error' && !provider) && (
+        <ProviderStrip
+          info={provider as any}
+          latencyMs={done?.latencyMs}
+          tokens={done ? { in: done.inputTokens, out: done.outputTokens } : undefined}
+        />
+      )}
 
       {errorMessage && (
-        <div className="px-6 py-3"><ErrorBlock title="Scaffold failed" message={errorMessage} /></div>
+        <div className="px-6 py-3">
+          <ErrorBlock
+            title={lostConnection ? 'The connection to the server was lost' : 'Code generation failed'}
+            message={
+              lostConnection
+                ? `The page stopped hearing from the server before the package arrived (${errorMessage}). ` +
+                  'If the server finished anyway, the package is listed under Generated code; otherwise Retry starts a fresh generation.'
+                : errorMessage
+            }
+            onRetry={() => setAttempt((a) => a + 1)}
+          />
+          {lostConnection && (
+            <p className="mt-2 text-caption">
+              <Link to="/scaffolds" className="text-ink-link hover:underline">Open Generated code</Link>
+            </p>
+          )}
+        </div>
       )}
 
       <div className="grid flex-1 min-h-0 grid-cols-1 divide-y divide-line-subtle overflow-y-auto bg-canvas lg:grid-cols-[260px_minmax(0,1fr)_minmax(0,400px)] lg:divide-x lg:divide-y-0 lg:overflow-visible">
@@ -223,7 +286,9 @@ export function LiveScaffoldPage() {
           <div className="border-b border-line-subtle px-3 py-2 label">
             Generated files
           </div>
-          {treeFiles.length === 0 ? (
+          {treeFiles.length === 0 && status === 'error' ? (
+            <p className="p-3 text-caption text-ink-tertiary">None.</p>
+          ) : treeFiles.length === 0 ? (
             <div className="space-y-2 p-3">
               <Skeleton className="h-6 w-full" />
               <Skeleton className="h-6 w-full" />
@@ -240,7 +305,7 @@ export function LiveScaffoldPage() {
 
         <div className="h-[420px] min-h-0 flex flex-col bg-canvas lg:h-auto">
           <div className="shrink-0 flex items-center justify-between border-b border-line-subtle bg-raised px-4 py-2 font-mono text-caption text-ink-secondary">
-            <span>{active?.path ?? 'Awaiting first file…'}</span>
+            <span>{active?.path ?? (status === 'error' ? 'No files were generated' : 'Awaiting first file…')}</span>
             <span className="text-ink-tertiary">{active?.lineCount ? `${active.lineCount} lines` : '—'}</span>
           </div>
           {active ? (
@@ -255,7 +320,7 @@ export function LiveScaffoldPage() {
             </div>
           ) : (
             <div className="flex flex-1 items-center justify-center font-mono text-caption text-ink-tertiary">
-              Streaming…
+              {status === 'error' ? 'Nothing to show — see the message above.' : 'Streaming…'}
             </div>
           )}
         </div>
@@ -276,7 +341,9 @@ export function LiveScaffoldPage() {
               ))}
             </ul>
           ) : (
-            <p className="mt-3 text-ink-tertiary">No claim mapping yet — file streaming in.</p>
+            <p className="mt-3 text-ink-tertiary">
+              {status === 'error' ? 'None.' : 'No claim mapping yet — file streaming in.'}
+            </p>
           )}
         </div>
       </div>
@@ -325,4 +392,3 @@ function useResolveSubroutineId(specId: string): string | null {
 }
 // Suppress lint for unused stub
 void api;
-void Link;

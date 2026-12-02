@@ -228,7 +228,7 @@ export function ReviewableClaimCard({
                     (editing.kind === 'reject' && draft.length < 20)
                   }
                 >
-                  Save
+                  {editing.kind === 'reject' ? 'Reject' : editing.kind === 'question' ? 'Ask' : 'Save'}
                 </Button>
                 <Button size="sm" variant="ghost" onClick={cancelEdit}>
                   Cancel

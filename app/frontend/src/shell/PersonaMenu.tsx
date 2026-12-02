@@ -110,11 +110,12 @@ export function PersonaMenu() {
                 const PIcon = m.icon;
                 const active = p === persona;
                 return (
-                  <li key={p}>
+                  <li key={p} role="none">
                     <button
                       type="button"
                       role="menuitemradio"
                       aria-checked={active}
+                      aria-label={`${m.label} ${m.tagline}`}
                       onClick={() => onPick(p)}
                       className={clsx(
                         'flex w-full items-start gap-3 px-4 py-3 text-left transition-colors duration-fast',

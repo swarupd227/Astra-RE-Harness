@@ -364,9 +364,19 @@ function GateStrip({ scaffoldId }: { scaffoldId: string }) {
           </span>
         );
       })}
-      <Link to={`/scaffolds/${scaffoldId}/validation`} className="text-ink-link hover:underline">
-        Details
-      </Link>
+      {runs.data.runs.length === 0 ? (
+        <Link
+          to={`/scaffolds/${scaffoldId}/validation?start=checks`}
+          className="font-medium text-ink-link hover:underline"
+          data-testid="scaffold-gate-run-checks"
+        >
+          Run the checks
+        </Link>
+      ) : (
+        <Link to={`/scaffolds/${scaffoldId}/validation`} className="text-ink-link hover:underline">
+          Details
+        </Link>
+      )}
     </div>
   );
 }

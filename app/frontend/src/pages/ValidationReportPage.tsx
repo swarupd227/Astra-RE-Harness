@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -192,6 +192,41 @@ export function ValidationReportPage() {
     onSuccess: refetchRuns,
   });
 
+  // One action for a fresh package: build, then write + run the tests, then the quality checks — one after another so
+  // the live container is not asked to build three things at once. Nothing is regenerated (that is "Fix until green").
+  const [checksStep, setChecksStep] = useState<string | null>(null);
+  const runChecks = useMutation({
+    mutationFn: async () => {
+      try {
+        setChecksStep('Building the package…');
+        await api.validateCompile(id);
+        await refetchRuns();
+        setChecksStep('Writing and running the tests…');
+        await api.generateTestPack(id);
+        await api.validateTestPack(id);
+        await refetchRuns();
+        setChecksStep('Running the quality checks…');
+        await api.validateQuality(id);
+      } finally {
+        setChecksStep(null);
+        refetchRuns();
+      }
+    },
+  });
+  // "Run the checks" on the code-generation page lands here with ?start=checks: start once, then drop the parameter so
+  // a reload does not start them again.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const startedFromLink = useRef(false);
+  useEffect(() => {
+    if (searchParams.get('start') !== 'checks' || startedFromLink.current || !runs.data) return;
+    startedFromLink.current = true;
+    const next = new URLSearchParams(searchParams);
+    next.delete('start');
+    setSearchParams(next, { replace: true });
+    if ((runs.data.runs ?? []).length === 0) runChecks.mutate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, runs.data]);
+
   if (scaffold.isPending || runs.isPending) {
     return (
       <div className="mx-auto max-w-[1200px] space-y-4 p-4 lg:p-6">
@@ -255,6 +290,18 @@ export function ValidationReportPage() {
         lead="Four independent gates run against the generated scaffold: buildability, claim-mapped test coverage, cross-runtime equivalence to the original source, and a property-based search for falsifying inputs against the signed spec. All four must be green before the scaffold can be committed. A fifth check reads the code itself for security problems, coding-standard breaches and maintainability issues."
         actions={
           <div className="flex flex-wrap items-center justify-end gap-2">
+            {(allRuns.length === 0 || runChecks.isPending) && (
+              <Button
+                variant="secondary"
+                onClick={() => runChecks.mutate()}
+                disabled={runChecks.isPending || autoFixRunning}
+                title="Build the package, write and run its tests, then run the quality checks — once, without regenerating anything."
+                data-testid="run-checks"
+              >
+                {runChecks.isPending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                {runChecks.isPending ? 'Running the checks…' : 'Run the checks'}
+              </Button>
+            )}
             {overall !== 'all-green' && (
               <Button
                 variant="primary"
@@ -304,7 +351,7 @@ export function ValidationReportPage() {
           onRun={() => testPack.mutate()}
           isRunning={testPack.isPending}
           errorMessage={testPack.error?.message}
-          runLabel="Regenerate + run"
+          runLabel={testPackRun ? 'Regenerate + run' : 'Write tests + run'}
         />
         <StageCard
           title="Equivalence"
@@ -328,6 +375,13 @@ export function ValidationReportPage() {
           runLabel="Run 4th gate"
         />
       </div>
+
+      {checksStep && (
+        <p className="rounded-md border border-volt/40 bg-volt/10 px-4 py-2 text-body text-ink-primary" data-testid="checks-progress">
+          {checksStep} Results appear on the cards as each check finishes.
+        </p>
+      )}
+      {runChecks.error && <p className="text-caption text-status-fail">{runChecks.error.message}</p>}
 
       {autoFixRunning && (
         <div className="rounded-md border border-volt/40 bg-volt/10 px-4 py-2 text-body text-ink-primary" data-testid="autofix-running">

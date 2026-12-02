@@ -36,7 +36,7 @@ commit.
 | 27 | Harmonisation | `/platform/harmonisation` | Live |
 | 28 | Generated package | `/scaffolds/:id` | Live (gate strip) |
 | 29 | Extract spec (live) | `/subroutines/:id/extract` | Live: finished heading + next-step button, plain stages, raw stream folded; readable claim rows while streaming (done) |
-| 30 | Live code generation | `/specs/:id/scaffold` | Not reviewed — needs a signed spec, and signing is an SME's decision |
+| 30 | Live code generation | `/specs/:id/scaffold` | Live: reviewed on a local mock stack (b0f2623) and in the Azure end-to-end runs (E34–E37) |
 
 ## 1 · Home (`/`)
 1. Estate summary on top: 4 KPI cards (Programmes · Routines with code · Waiting for review · Runs in progress).
@@ -483,24 +483,29 @@ E14. **Provider shown twice** on the draft spec and spec review (call strip + pr
 E15. **Line ranges disagree** — code unit L42–53, spec "lines 43-53".
 E16. **Routing asks nothing** — "Route to SME for review" goes straight through: offer the reviewer (assignment now
      exists) and confirm "Sent to <who>".
-E17. **Persona menu items have no accessible name** (four unnamed menuitemradio).
+E17. **(Done)** **Persona menu items have no accessible name** (four unnamed menuitemradio) — each item is named
+     "<Label> <tagline>" and its list item is `role="none"`.
 E18. **Switching persona reloads the whole app** (2.5 MB script again) — switch in place.
 E19. **Citations off by one line** on the Java spec (INV-2 cites 45–48 for code at 46–49; "Insufficient balance" at 51
      cited 49–50) — extraction accuracy; the sign dialog then reports "Every citation resolves to a valid range" (E24).
 E20. **Review thread intro is wrong** — "This is the review thread for — 15 claims drafted…" (name missing; spec has 10).
+     **Name done:** a unit without a name is called "the code unit in <file>". The count (15 vs 10) is still open: the
+     intro counts every claim section including open questions, and needs the Java spec to compare against.
 E21. **Accept gives no immediate feedback** — the processed count updates a few seconds later.
-E22. **Rejecting is confirmed with "Save"** — label it "Reject".
+E22. **(Done)** **Rejecting is confirmed with "Save"** — label it "Reject" (and a question is sent with "Ask").
 E23. **Open questions are "answered" by overwriting the question** (Edit, or "Resolve in spec" which opens the same box) —
      give questions an Answer field that keeps the question.
 E24. **Citation-integrity check only checks that lines exist**, not that they hold the claim (see E19).
-E25. **Sign dialog does not fit a narrow window** — its Sign button sits below the viewport and the dialog does not scroll.
+E25. **(Done)** **Sign dialog does not fit a narrow window** — its Sign button sits below the viewport and the dialog does
+     not scroll. The dialog is now at most 92 % of the window high and scrolls inside.
 E26. **(Done)** **Java project defaults to ".NET 10"**, which cannot build Java; every stack card says "No Java archetype…" and Java
      Spring says "Preview — available on request".
 E27. **(Done)** **The dead end is only visible after sign-off** — say at project creation / before extraction that Java can be
      specified but not converted yet.
 E28. **(Done)** **"Generate scaffold · .NET 10" is offered although it cannot work** — disable it with the reason.
-E29. **Failure copy** — "…contact your Nous representative" (third-party brand), and after the failure the page still says
-     "Negotiating provider… Awaiting first file… Streaming…".
+E29. **(Done)** **Failure copy** — "…contact your Nous representative" (third-party brand), and after the failure the page
+     still says "Negotiating provider… Awaiting first file… Streaming…". Now "ask your Astra administrator"; a failed page
+     says no files were generated and drops the provider strip when the provider never answered.
 Run 2 — C++ (cpp-calculator, `Calculator::divide`): created (5 s), extracted (1 min 8 s, live rows shown while writing),
 routed, reviewed (13 accepted via "Accept every claim except …" in the review thread, 3 claims corrected, 4 questions
 answered), signed, code generated (6 files, .NET 10), Build passed, Quality passed, test pack errored → Fix until green.
@@ -509,12 +514,18 @@ E30. **"Next: Survey the patterns, then extract specs"** for a 25-unit project �
 E32. **20 claims for a 9-line function** — six side-effect claims restate the invariants; the reviewer reads it twice.
 E33. **Spec review does not refresh after the thread acts** — "Accept every claim except …" was done (13 accepted) but the
      page said 0 / 20 until reloaded.
-E34. **Code generation shows "0 files so far" for ~85 s** with no sign of life — show the "Claude is writing … characters"
-     line extraction has.
-E35. **A cut stream ends in "Scaffold failed — network error"** with no retry and no word on whether the server finished
-     (an API restart cut it here; nothing was saved). Offer Retry and say what happened.
-E36. **Checks do not start after generation** — Build / Tests / Quality all "not run"; start them (or offer one button).
-E37. **The test card's only action is "Regenerate + run"**, even on a first run.
+E34. **(Done)** **Code generation shows "0 files so far" for ~85 s** with no sign of life. The model answers in one
+     piece (no character stream to show), so until the first file the header says "<model> is writing the package · 1:12
+     — this usually takes one to two minutes".
+E35. **(Done)** **A cut stream ends in "Scaffold failed — network error"** with no retry and no word on whether the server
+     finished. Now "The connection to the server was lost", what that means, a link to Generated code, and Retry.
+E36. **(Done)** **Checks do not start after generation** — one "Run the checks" action (on the finished generation, the
+     package's check strip and the validation page): build, then write + run the tests, then quality, one after another,
+     nothing regenerated. Not automatic: each check runs in-process on the live API container.
+E37. **(Done)** **The test card's only action is "Regenerate + run"**, even on a first run — "Write tests + run" until a
+     test run exists.
+E46. **Code-generation header overflows a narrow window** (540 px): the stage dots and Cancel are pushed off the right edge
+     and the page scrolls sideways. Wrap the stages under the title below `sm`.
 E38. **(Done)** **"dotnet test exited 1; no test summary parsed"** — the log shows 23 compile errors (missing `using System.IO;`);
      say "Tests did not compile: 23 errors — StringReader/StringWriter not found".
 E39. **"Compile passed" while the test project does not compile** — the compile gate builds src only.
