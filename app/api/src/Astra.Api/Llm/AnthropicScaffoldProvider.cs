@@ -218,6 +218,9 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
         {
             // Output that ran into the limit is unfinished JSON: say that, not just "not parseable".
             var cutOff = outputTokens >= ArchetypeMaxTokens - 16;
+            // What the model was writing when it stopped: an endless file or a repeating block shows here.
+            _logger.LogWarning("Scaffold package for spec {Spec} not parseable ({Out} output tokens, cut off: {CutOff}); last part: {Tail}",
+                request.SpecId, outputTokens, cutOff, rawJson.Length > 1500 ? rawJson[^1500..] : rawJson);
             yield return new("error", new
             {
                 code = cutOff ? "provider.output_truncated" : "provider.no_files_generated",
@@ -468,9 +471,10 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
         return result;
     }
 
-    /// <summary>A package for a large routine (20 inputs, 19 rules) needs about 16k output tokens, right at the default limit;
-    /// one that is cut off is unfinished JSON. This path gets headroom, whatever the global default is.</summary>
-    private int ArchetypeMaxTokens => Math.Max(_opts.MaxOutputTokens, 24576);
+    /// <summary>A package for a large routine (20 inputs, 19 rules) needs about 16k output tokens, and one with an outside
+    /// request and its error paths ran past 24k; one that is cut off is unfinished JSON. This path gets headroom (the
+    /// call streams, so a long answer is not a stalled one), whatever the global default is.</summary>
+    private int ArchetypeMaxTokens => Math.Max(_opts.MaxOutputTokens, 48000);
 
     /// <summary>How long a streamed answer may go without a single new line before the call counts as stalled.</summary>
     internal static readonly TimeSpan StallAfter = TimeSpan.FromMinutes(2);
