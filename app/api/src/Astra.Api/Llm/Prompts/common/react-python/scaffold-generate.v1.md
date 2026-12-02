@@ -240,6 +240,16 @@ Rules:
     When the spec has `outside_requests`, the port sends exactly that
     claim's body: render its template for the inputs, key for key, and send
     it to its `url` with its `method` (rule 17 still applies to the tests).
+23. **Only what the signed spec states is built.** The workbook context, the
+    call tree and the workbook data tell you names, sheets and values; they
+    never add behaviour the signed spec does not claim. A routine whose spec
+    says it reads nothing, writes nothing and computes nothing (an empty or
+    placeholder body) becomes the archetype with its service doing nothing
+    and returning an empty result, its routes and form kept, and tests that
+    assert exactly that — no rating, lookup or formula of the workbook's is
+    reimplemented for it, and no test asserts a workbook cell value it does
+    not compute. Formulas the workbook computes belong to the routine whose
+    spec claims them, or stay in the workbook.
 Output schema — emit a single JSON object with no surrounding prose:
 ```json
 {
