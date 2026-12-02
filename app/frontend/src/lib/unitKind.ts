@@ -27,6 +27,13 @@ export function unitKind(language?: string | null, signature?: string | null, na
     case 'vbnet': {
       const parts = n.split('.');
       if (parts.length >= 2 && parts[parts.length - 1] === parts[parts.length - 2]) return 'constructor';
+      // A body-less `abstract void withdraw(double amt);` or interface member: nothing to convert on its own (E10).
+      if (lang !== 'vbnet' && sig.endsWith(';') && sig.includes('(')) return 'declaration';
+      // Java/C# constructors are named after the type and have no return type: `public Bank(String name) {`.
+      const simple = parts[parts.length - 1];
+      if (lang !== 'vbnet' && simple && new RegExp(`^(?:(?:public|private|protected|internal|static)\\s+)*${simple.replace(/[$]/g, '\\$')}\\s*\\(`).test(sig)) {
+        return 'constructor';
+      }
       if (/\b(class|record|struct|interface)\b/.test(lower) && !lower.includes('(')) return 'class';
       if (lang === 'vbnet' && /\bsub new\b/.test(lower)) return 'constructor';
       return 'method';
@@ -57,7 +64,7 @@ export function unitKind(language?: string | null, signature?: string | null, na
     case 'cpp':
     case 'c': {
       const m = /([A-Za-z_]\w*)::~?([A-Za-z_]\w*)\s*\(/.exec(sig) ?? /([A-Za-z_]\w*)::~?([A-Za-z_]\w*)$/.exec(n);
-      if (m) return m[1] === m[2] ? 'constructor' : 'method';
+      if (m) return /::~/.test(sig) || /::~/.test(n) ? 'destructor' : m[1] === m[2] ? 'constructor' : 'method';
       return 'function';
     }
     case 'unibasic':

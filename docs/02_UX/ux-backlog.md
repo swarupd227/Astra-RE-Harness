@@ -477,6 +477,8 @@ E9.  **Project summary missing right after creation** — the progress/next-step
      for the Java one a few minutes after creation (overview cache).
 E10. **Non-convertible units listed as work** — a Java constructor labelled "method", one-line abstract declarations
      (L20–20); C++ destructors / empty constructors (E31). Mark them as declarations, or leave them out of the to-do count.
+     **Labels done:** Java/C# constructors say "constructor", body-less members "declaration", C++ `~X` "destructor"
+     (checked on SimpleBankProject). Still open: leaving declarations out of the to-do counts.
 E11. **(Done)** **"@Override" shown as the signature** under the unit name instead of `void withdraw(double amt)`. The
      Java parser skips annotation lines (and annotations in front of the declaration); existing projects pick it up on
      their next re-sync (parser 0.6.3).
