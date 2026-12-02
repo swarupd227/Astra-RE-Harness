@@ -172,7 +172,7 @@ export function ProjectSettingsPage() {
       </Card>
 
       <Card>
-        <CardHeader title="Programme details" description="Used by the portfolio and dependency views." />
+        <CardHeader title="Project details" description="Used by the portfolio and dependency views." />
         <CardBody className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <div>

@@ -30,12 +30,12 @@ import { str } from '../format';
 type KindMeta = { label: string; icon: LucideIcon };
 
 const KINDS: Record<string, KindMeta> = {
-  funnel: { label: 'Programme funnel', icon: BarChart3 },
+  funnel: { label: 'Project funnel', icon: BarChart3 },
   runProgress: { label: 'Run', icon: Gauge },
   routineList: { label: 'Code units', icon: ListTree },
   clusterGrid: { label: 'Pattern clusters', icon: LayoutGrid },
   specSummary: { label: 'Spec', icon: FileCheck2 },
-  programmeList: { label: 'Programmes', icon: Boxes },
+  programmeList: { label: 'Projects', icon: Boxes },
   routine: { label: 'Code unit', icon: Braces },
   gateResults: { label: 'Validation gates', icon: ShieldCheck },
   scaffoldTree: { label: 'Generated code', icon: FolderTree },
@@ -79,7 +79,7 @@ export function artifactTitle(artifact: Artifact): string {
     case 'specSummary':
       return str(p.routineName) ? `Spec · ${str(p.routineName)}` : 'Spec';
     case 'programmeList':
-      return 'Programmes';
+      return 'Projects';
     case 'routine':
       return str(p.name, 'Code unit');
     case 'gateResults':

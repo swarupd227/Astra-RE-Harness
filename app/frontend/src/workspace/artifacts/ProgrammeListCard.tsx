@@ -21,7 +21,7 @@ function programmes(v: unknown): Programme[] {
     return {
       id: str(o.id, `p-${i}`),
       conversationId: str(o.conversationId),
-      name: str(o.name, 'Untitled programme'),
+      name: str(o.name, 'Untitled project'),
       sourceLanguage: str(o.sourceLanguage),
       routineCount: num(o.routineCount),
       fileCount: num(o.fileCount),

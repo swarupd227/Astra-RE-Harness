@@ -239,7 +239,7 @@ public sealed class Narrator
                                " Next: survey it to find the shared patterns.";
                     var (funnel, _) = await ArtifactBuilders.FunnelAsync(db, conversations, corpus, ct);
                     artifacts.Add(funnel);
-                    suggestions.Add(new("Survey the programme", $"Survey the {corpus.Name} programme"));
+                    suggestions.Add(new("Survey the project", $"Survey the {corpus.Name} project"));
                     suggestions.Add(new("Riskiest code units", $"Show me the riskiest code units in {corpus.Name}"));
                     suggestions.Add(new("Run an assessment", $"Run an assessment for {corpus.Name}"));
                     var programme = await conversations.EnsureProgrammeAsync(corpus.Id, ct);
@@ -248,7 +248,7 @@ public sealed class Narrator
                 else
                 {
                     markdown = $"{verb} of **{t.Label}** {StateWord(state)}: {summary}";
-                    suggestions.Add(new("Try again", reingest ? $"Re-sync the {t.Label} programme" : $"Ingest {t.Label} again"));
+                    suggestions.Add(new("Try again", reingest ? $"Re-sync the {t.Label} project" : $"Ingest {t.Label} again"));
                 }
                 break;
             }

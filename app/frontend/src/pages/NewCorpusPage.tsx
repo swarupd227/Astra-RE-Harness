@@ -451,7 +451,7 @@ export function NewCorpusPage() {
       </Card>
 
       {ingest.isPending && (
-        <ProgressCard label="Storing files and parsing… A large repository takes a few minutes; the Discovery agent narrates progress in the programme thread." />
+        <ProgressCard label="Storing files and parsing… A large repository takes a few minutes; the Discovery agent narrates progress in the project's thread." />
       )}
 
       {ingest.isError && (

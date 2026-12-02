@@ -191,7 +191,7 @@ public sealed partial class CopilotToolRegistry
     private static async Task<string> DescribeBulkSignAsync(JsonElement input, ToolContext ctx)
     {
         var (corpus, items) = await BulkSelectionAsync(input, ctx);
-        if (corpus is null) return "sign every spec in the review queue (name the programme first)";
+        if (corpus is null) return "sign every spec in the review queue (name the project first)";
         var svc = ctx.Services.GetRequiredService<Specs.SpecReviewService>();
         int untouched = 0, questions = 0;
         foreach (var i in items.Take(Specs.SpecReviewService.MaxBulkSpecs))

@@ -543,7 +543,7 @@ export function PatternAnalysisPage() {
             {/* The run button is Admin-only; say so instead of "Run it" with nothing to click. */}
             {persona !== 'admin' && (
               <p className="mt-2 text-caption text-ink-tertiary" data-testid="pattern-analysis-who">
-                An Admin runs it — switch persona in the menu at the top right, or ask Astra in the programme thread.
+                An Admin runs it — switch persona in the menu at the top right, or ask Astra in the project's thread.
               </p>
             )}
           </CardBody>

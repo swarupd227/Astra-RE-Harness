@@ -457,7 +457,10 @@ Repo: janiceoliviagrace/SimpleBankProject (MIT, one `Main.java`, 4.5 KB), projec
 Findings so far (open):
 E1. **(Done)** **Starting a project from Home** — the only above-the-fold way in is the small "New programme" link in the rail; the
     estate summary has no "Add project". Add one beside the KPIs (empty-state already has "Add a programme").
-E2. **"Programme" vs "project"** — the rail, Home and the thread say programme; the nav, pages and forms say project.
+E2. **(Done)** **"Programme" vs "project"** — the rail, Home and the thread say programme; the nav, pages and forms say
+    project. Decided 2026-12-02: the agent keeps its name ("Programme"); everything a person reads says "project" —
+    rail ("Your projects"), Home, the thread composer, suggestions, cards, confirm sentences, failures. Tool
+    descriptions and orchestrator context (read by the model) are unchanged; ids, test ids and conversation kinds too.
     Pick one word (project) for the user-facing UI.
 E3. **(Done)** **New project form order** — the project name comes before the Git URL and is not suggested from it. Put the source
     first and pre-fill the name from the repository ("SimpleBankProject").

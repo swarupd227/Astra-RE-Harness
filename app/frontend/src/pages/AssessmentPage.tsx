@@ -116,7 +116,7 @@ export function AssessmentPage() {
         props: {
           kind: 'assessment',
           corpusId: id,
-          label: `Assessment · ${corpus.data?.name ?? 'programme'}`,
+          label: `Assessment · ${corpus.data?.name ?? 'project'}`,
           agent: 'discovery',
           state: 'RUNNING',
           startedAt: run.startedAt,
@@ -124,7 +124,7 @@ export function AssessmentPage() {
       }
     : null;
 
-  const name = str(assessment.data?.card?.corpusName) || corpus.data?.name || 'Programme';
+  const name = str(assessment.data?.card?.corpusName) || corpus.data?.name || 'Project';
   const generatedAt = assessment.data?.section?.generatedAt ?? null;
   const canRun = persona === 'admin';
 
@@ -161,7 +161,7 @@ export function AssessmentPage() {
                 data-testid="assessment-open-thread"
               >
                 <MessageSquare size={13} aria-hidden="true" />
-                Programme thread
+                Project thread
               </Link>
             )}
             {!fixture && assessment.data && canRun && !run && (
@@ -254,7 +254,7 @@ export function AssessmentPage() {
             ) : (
               <p className="text-caption text-ink-tertiary" data-testid="assessment-run-blocked">
                 Running the assessment is the <strong className="text-ink-secondary">Admin</strong>’s step — switch
-                persona in the menu at the top right, or ask Astra in the programme thread.
+                persona in the menu at the top right, or ask Astra in the project's thread.
               </p>
             )}
             {startError && <p className="text-caption text-status-fail">{startError}</p>}

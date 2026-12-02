@@ -26,7 +26,7 @@ public sealed partial class CopilotToolRegistry
                 ("targetStack", Str("Target stack id, or 'default' to clear it."))),
             Describe = async (input, ctx) =>
             {
-                var name = (await ResolveCorpusAsync(input, ctx))?.Name ?? "this programme";
+                var name = (await ResolveCorpusAsync(input, ctx))?.Name ?? "this project";
                 var target = NormaliseTarget(Read(input, "targetStack"));
                 return target is null
                     ? $"migrate {name} to each language's default target"

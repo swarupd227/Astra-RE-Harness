@@ -66,7 +66,7 @@ public sealed partial class CopilotToolRegistry
                 var corpus = await ResolveCorpusAsync(input, ctx);
                 var plan = corpus is null ? null : await DraftPlanAsync(input, ctx, corpus.Id);
                 return plan is null
-                    ? $"approve the migration plan of {corpus?.Name ?? "this programme"} (no draft found — it will report that)"
+                    ? $"approve the migration plan of {corpus?.Name ?? "this project"} (no draft found — it will report that)"
                     : $"approve the {plan.TotalWaves}-wave migration plan ({plan.StrategyName}, {plan.TotalRoutines} code units, drafted {plan.CreatedAt:yyyy-MM-dd}) for {corpus!.Name}; an earlier approved plan for the same source is archived";
             },
             Execute = ApprovePlanAsync,
@@ -86,7 +86,7 @@ public sealed partial class CopilotToolRegistry
             {
                 var corpus = await ResolveCorpusAsync(input, ctx);
                 var units = ReadArray(input, "units");
-                return $"defer {(units.Count == 0 ? "the named code units" : string.Join(", ", units.Take(10).Select(u => $"`{u}`")) + (units.Count > 10 ? $" (+{units.Count - 10})" : ""))} in {corpus?.Name ?? "this programme"} out of the Specify gate — reason: \"{Read(input, "reason") ?? "(none given: it will be refused)"}\"";
+                return $"defer {(units.Count == 0 ? "the named code units" : string.Join(", ", units.Take(10).Select(u => $"`{u}`")) + (units.Count > 10 ? $" (+{units.Count - 10})" : ""))} in {corpus?.Name ?? "this project"} out of the Specify gate — reason: \"{Read(input, "reason") ?? "(none given: it will be refused)"}\"";
             },
             Execute = DeferUnitsAsync,
         });
@@ -108,7 +108,7 @@ public sealed partial class CopilotToolRegistry
                 var units = ReadArray(input, "units");
                 var verdict = EquivalenceReviewRules.NormaliseVerdict(Read(input, "verdict"));
                 var names = units.Count == 0 ? "the named code units" : string.Join(", ", units.Take(10).Select(u => $"`{u}`")) + (units.Count > 10 ? $" (+{units.Count - 10})" : "");
-                return $"record the equivalence differences of {names} in {corpus?.Name ?? "this programme"} as "
+                return $"record the equivalence differences of {names} in {corpus?.Name ?? "this project"} as "
                     + (verdict == EquivalenceReviewRules.MustFix ? "must fix (the wave cannot pass Verify until they are fixed)" : verdict is null ? $"'{Read(input, "verdict")}' (not a verdict: it will be refused)" : "an accepted deviation (counts as reviewed in the Verify gate)")
                     + $", as {ctx.Actor.DisplayName} — reason: \"{Read(input, "reason") ?? "(none given: it will be refused)"}\"";
             },
@@ -131,7 +131,7 @@ public sealed partial class CopilotToolRegistry
                 var corpus = await ResolveCorpusAsync(input, ctx);
                 var action = WorkflowGrants.NormaliseAction(Read(input, "action"));
                 var hours = ReadInt(input, "hours") ?? WorkflowGrants.DefaultHours;
-                return $"grant a standing override on {corpus?.Name ?? "this programme"} for {(action is null ? $"'{Read(input, "action")}' (not a step the workflow orders: it will be refused)" : WorkflowGrants.Describe(action))} for {hours} hour{(hours == 1 ? "" : "s")}, as {ctx.Actor.DisplayName} — reason: \"{Read(input, "reason") ?? "(none given: it will be refused)"}\". "
+                return $"grant a standing override on {corpus?.Name ?? "this project"} for {(action is null ? $"'{Read(input, "action")}' (not a step the workflow orders: it will be refused)" : WorkflowGrants.Describe(action))} for {hours} hour{(hours == 1 ? "" : "s")}, as {ctx.Actor.DisplayName} — reason: \"{Read(input, "reason") ?? "(none given: it will be refused)"}\". "
                     + "While it lasts, those steps go ahead out of order for whoever may run them, and each use is audited citing this grant.";
             },
             Execute = GrantOverrideAsync,
@@ -149,7 +149,7 @@ public sealed partial class CopilotToolRegistry
             Describe = async (input, ctx) =>
             {
                 var corpus = await ResolveCorpusAsync(input, ctx);
-                if (corpus is null) return "revoke the standing workflow override (name the programme first)";
+                if (corpus is null) return "revoke the standing workflow override (name the project first)";
                 var now = DateTimeOffset.UtcNow;
                 var active = await ctx.Db.WorkflowOverrideGrants.AsNoTracking()
                     .Where(g => g.CorpusId == corpus.Id && g.RevokedAt == null && g.ExpiresAt > now).ToListAsync(ctx.Ct);
@@ -187,7 +187,7 @@ public sealed partial class CopilotToolRegistry
     private static async Task<string> DescribeClosingReportAsync(JsonElement input, ToolContext ctx)
     {
         var corpus = await ResolveCorpusAsync(input, ctx);
-        if (corpus is null) return "generate the closing report (name the programme first)";
+        if (corpus is null) return "generate the closing report (name the project first)";
         var wf = await ctx.Services.GetRequiredService<ProjectWorkflowService>().GetAsync(ctx.Db, corpus.Id, ctx.Ct);
         var next = (await ctx.Db.ClosingReports.AsNoTracking().Where(r => r.CorpusId == corpus.Id)
             .OrderByDescending(r => r.Version).Select(r => (int?)r.Version).FirstOrDefaultAsync(ctx.Ct) ?? 0) + 1;
@@ -333,7 +333,7 @@ public sealed partial class CopilotToolRegistry
     private static async Task<ToolResult> GetWorkflowAsync(JsonElement input, ToolContext ctx)
     {
         var corpus = await ResolveCorpusAsync(input, ctx);
-        if (corpus is null) return ToolResult.Failure("corpus.not_found", "Which programme? Name it, or ask from its thread.");
+        if (corpus is null) return ToolResult.Failure("corpus.not_found", "Which project? Name it, or ask from its thread.");
         var wf = await ctx.Services.GetRequiredService<ProjectWorkflowService>().GetAsync(ctx.Db, corpus.Id, ctx.Ct);
         if (wf is null) return ToolResult.Failure("corpus.not_found", $"{corpus.Name} was not found.");
         return new ToolResult(true, ModelPayload(wf), wf.Summary, new[] { WorkflowArtifact(wf) });
@@ -350,7 +350,7 @@ public sealed partial class CopilotToolRegistry
     private static async Task<string> DescribeDecisionAsync(JsonElement input, ToolContext ctx)
     {
         var corpus = await ResolveCorpusAsync(input, ctx);
-        var name = corpus?.Name ?? "this programme";
+        var name = corpus?.Name ?? "this project";
         var settings = Artefacts.ProjectSettings.Parse(corpus?.SettingsJson);
         var fallback = settings.TargetStack;
         if (fallback is null && corpus?.LatestVersionId is { } vid)

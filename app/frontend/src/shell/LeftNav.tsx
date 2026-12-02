@@ -186,7 +186,7 @@ export function LeftNav() {
         </div>
 
         {/* (b) Programmes — one thread per programme */}
-        <RailSection title="Programmes" collapsed={collapsed}>
+        <RailSection title="Your projects" collapsed={collapsed}>
           <RailProgrammes collapsed={collapsed} />
         </RailSection>
 

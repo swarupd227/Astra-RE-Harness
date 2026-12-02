@@ -40,7 +40,7 @@ export function FlowBoardCard({ artifact, size }: ArtifactRenderProps) {
   return (
     <div className="space-y-3" data-testid="flow-board-card">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-caption">
-        <span className="font-medium text-ink-primary">{str(p.corpusName, 'Programme')}</span>
+        <span className="font-medium text-ink-primary">{str(p.corpusName, 'Project')}</span>
         <span className="ml-auto font-mono tabular-nums text-ink-secondary">{formatInt(total)} code units</span>
       </div>
 

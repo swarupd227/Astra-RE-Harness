@@ -107,7 +107,7 @@ export function MobileNav({ open, onClose }: { open: boolean; onClose: () => voi
                 <AskAstraLink collapsed={false} onNavigate={onClose} />
               </div>
               <div className="mb-4">
-                <p className="label mb-1 px-2.5">Programmes</p>
+                <p className="label mb-1 px-2.5">Your projects</p>
                 <RailProgrammes onNavigate={onClose} />
               </div>
               {SECTIONS.filter((s) => !s.adminOnly || isAdmin).map((section) => (

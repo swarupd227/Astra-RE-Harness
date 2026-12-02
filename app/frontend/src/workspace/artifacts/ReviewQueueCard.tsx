@@ -72,7 +72,7 @@ export function ReviewQueueCard({ artifact, size, onIntent }: ArtifactRenderProp
           <button
             type="button"
             data-testid="review-queue-sign-all"
-            onClick={() => onIntent(`Accept and sign all ${items.length} specs in the review queue of ${str(items[0]?.corpusName, "this programme")}`)}
+            onClick={() => onIntent(`Accept and sign all ${items.length} specs in the review queue of ${str(items[0]?.corpusName, "this project")}`)}
             className="rounded-md border border-line px-2.5 py-1 text-caption text-ink-primary hover:border-line-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-volt"
           >
             Accept and sign all ({items.length})

@@ -132,7 +132,7 @@ export function CommandPalette() {
             autoFocus
             value={query}
             onValueChange={setQuery}
-            placeholder="Ask Astra anything, jump to a programme, or type a command…"
+            placeholder="Ask Astra anything, jump to a project, or type a command…"
             data-testid="command-palette-input"
             className="h-12 w-full bg-transparent text-body text-ink-primary outline-none placeholder:text-ink-tertiary"
           />
@@ -170,7 +170,7 @@ export function CommandPalette() {
                   <span className="text-ink-primary">“{trimmed}”</span>
                 </span>
                 <span className="hidden shrink-0 items-center gap-1 text-micro text-ink-tertiary sm:inline-flex">
-                  {onThread ? 'this programme' : 'Mission Control'}
+                  {onThread ? 'this project' : 'Mission Control'}
                   <CornerDownLeft size={12} aria-hidden="true" />
                 </span>
               </Command.Item>
@@ -178,10 +178,10 @@ export function CommandPalette() {
           )}
 
           {(threads.length > 0 || programmes.isLoading) && (
-            <Command.Group heading="Programmes">
+            <Command.Group heading="Projects">
               {programmes.isLoading && threads.length === 0 && (
                 <Command.Loading>
-                  <div className="px-3 py-2 text-caption text-ink-tertiary">Loading programmes…</div>
+                  <div className="px-3 py-2 text-caption text-ink-tertiary">Loading projects…</div>
                 </Command.Loading>
               )}
               {threads.map((c) => (

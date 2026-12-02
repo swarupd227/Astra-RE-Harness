@@ -46,12 +46,12 @@ export function RailProgrammes({
         collapsed ? 'justify-center px-2' : 'gap-2.5 px-2.5',
       )}
       data-testid="rail-new-programme"
-      aria-label="New programme"
+      aria-label="New project"
     >
       <span className="grid h-6 w-6 shrink-0 place-items-center rounded-md border border-dashed border-line">
         <Plus size={12} aria-hidden="true" />
       </span>
-      {!collapsed && <span className="truncate">New programme</span>}
+      {!collapsed && <span className="truncate">New project</span>}
     </Link>
   );
 
@@ -69,10 +69,10 @@ export function RailProgrammes({
     <div className="space-y-0.5">
       {threads.isError ? (
         !collapsed && (
-          <p className="px-2.5 py-1 text-micro text-ink-tertiary">Programmes unavailable</p>
+          <p className="px-2.5 py-1 text-micro text-ink-tertiary">Projects unavailable</p>
         )
       ) : programmes.length === 0 ? (
-        !collapsed && <p className="px-2.5 py-1 text-micro text-ink-tertiary">No programmes yet</p>
+        !collapsed && <p className="px-2.5 py-1 text-micro text-ink-tertiary">No projects yet</p>
       ) : (
         visible.map((c) => (
           <ProgrammeLink key={c.id} conversation={c} collapsed={collapsed} onNavigate={onNavigate} />

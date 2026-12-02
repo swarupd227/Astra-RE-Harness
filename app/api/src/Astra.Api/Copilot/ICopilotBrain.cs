@@ -169,7 +169,7 @@ public sealed class MockCopilotBrain : ICopilotBrain
                     markdown = text,
                     suggestions = new object[]
                     {
-                        new { label = "What's the status?", intent = "What's the status of this programme?" },
+                        new { label = "What's the status?", intent = "What's the status of this project?" },
                         new { label = "Search code units", intent = "Find code units named " },
                     },
                 })),
@@ -206,7 +206,7 @@ public sealed class MockCopilotBrain : ICopilotBrain
             new("tool_use", null, "toolu_mock_finish_notool", "finish_turn", JsonSerializer.SerializeToElement(new
             {
                 markdown = text,
-                suggestions = new object[] { new { label = "What's the status?", intent = "What's the status of this programme?" } },
+                suggestions = new object[] { new { label = "What's the status?", intent = "What's the status of this project?" } },
             })),
         };
         return new BrainResponse(blocks, "tool_use", Raw(blocks), null, "mock-router", 0);
@@ -229,7 +229,7 @@ public sealed class MockCopilotBrain : ICopilotBrain
 
     private static string Verb(string tool) => tool switch
     {
-        "get_programme_status" => "checking the programme status",
+        "get_programme_status" => "checking the project status",
         "get_flow_board" => "reading the flow board",
         "get_workflow" => "reading the project's workflow",
         "generate_docs" => "starting the documentation",
@@ -361,7 +361,7 @@ public sealed class MockCopilotBrain : ICopilotBrain
         // "Explain the quality findings for X" / "triage the findings": the triage agent, before the gate itself.
         if (Regex.IsMatch(t, @"\b(explain|triage|walk me through|what do)\b.*\bfindings\b|\btriage\b.*\bquality\b"))
             return ("explain_quality_findings", new { subroutineId = name ?? "" });
-        if (Regex.IsMatch(t, @"\b(programmes|projects|corpora|every programme|all programmes)\b")) return ("list_programmes", new { });
+        if (Regex.IsMatch(t, @"\b(programmes|projects|corpora|every programme|all programmes|every project)\b")) return ("list_programmes", new { });
         if (Regex.IsMatch(t, @"\bassess(ment)?\b")) return ("run_assessment", new { });
         if (Regex.IsMatch(t, @"\bmigration plan\b|\bwaves?\b"))
             return Regex.IsMatch(t, @"\b(plan the|draft|generate|create|make)\b")

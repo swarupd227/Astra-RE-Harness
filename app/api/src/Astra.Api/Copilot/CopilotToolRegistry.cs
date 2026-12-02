@@ -210,7 +210,7 @@ public sealed partial class CopilotToolRegistry
             InputSchema = Obj(
                 ("corpusId", Str("Programme id or name. Optional in a programme thread.")),
                 ("force", Bool("Re-survey every routine even if digests exist. Default false."))),
-            Describe = async (input, ctx) => $"start the pattern survey for {(await ResolveCorpusAsync(input, ctx))?.Name ?? "this programme"}" + (ReadBool(input, "force") ? " (forcing a full re-survey)" : ""),
+            Describe = async (input, ctx) => $"start the pattern survey for {(await ResolveCorpusAsync(input, ctx))?.Name ?? "this project"}" + (ReadBool(input, "force") ? " (forcing a full re-survey)" : ""),
             Execute = SurveyCorpusAsync,
         });
         _tools.Add(new CopilotTool
@@ -395,7 +395,7 @@ public sealed partial class CopilotToolRegistry
                 var asked = ReadArray(input, "stages");
                 var added = corpus is not null && asked.Count > 0
                     && (await DocsGenerationOrchestrator.PlannedStagesAsync(ctx.Db, corpus.Id, asked, ctx.Ct)).Count > asked.Count;
-                return $"generate documentation for {corpus?.Name ?? "this programme"}"
+                return $"generate documentation for {corpus?.Name ?? "this project"}"
                     + (asked.Count > 0 ? $" ({string.Join(", ", asked)})" : "")
                     + (added ? " — module pages are written from the code unit summaries, which do not exist yet, so those are written first" : "");
             },
@@ -409,7 +409,7 @@ public sealed partial class CopilotToolRegistry
             AllowedPersonas = new[] { Persona.Admin },
             Description = "Run the 10-minute Assessment for a programme: inventory, dependency hotspots and cycles, pattern clusters, complexity and modernization flags, an effort/risk model, and a recommended modernization mode (faithful-1to1 | replatform | modernize | strangler). Takes ~1 minute; the Architecture agent posts the assessment card when done. Admin only.",
             InputSchema = Obj(("corpusId", Str("Programme id or name. Optional in a programme thread."))),
-            Describe = async (input, ctx) => $"run the assessment for {(await ResolveCorpusAsync(input, ctx))?.Name ?? "this programme"}",
+            Describe = async (input, ctx) => $"run the assessment for {(await ResolveCorpusAsync(input, ctx))?.Name ?? "this project"}",
             Execute = RunAssessmentAsync,
         });
         _tools.Add(new CopilotTool
@@ -422,7 +422,7 @@ public sealed partial class CopilotToolRegistry
             InputSchema = Obj(
                 ("corpusId", Str("Programme id or name. Optional in a programme thread.")),
                 ("strategy", Str("Strategy name. Optional."))),
-            Describe = async (input, ctx) => $"draft a {Read(input, "strategy") ?? MigrationPlanner.DefaultStrategy} migration plan for {(await ResolveCorpusAsync(input, ctx))?.Name ?? "this programme"}",
+            Describe = async (input, ctx) => $"draft a {Read(input, "strategy") ?? MigrationPlanner.DefaultStrategy} migration plan for {(await ResolveCorpusAsync(input, ctx))?.Name ?? "this project"}",
             Execute = GenerateMigrationPlanAsync,
         });
 
@@ -459,7 +459,7 @@ public sealed partial class CopilotToolRegistry
                 createdAt = c.CreatedAt,
             });
         }
-        return ToolResult.Success(new { programmes = items }, $"{items.Count} programmes",
+        return ToolResult.Success(new { programmes = items }, $"{items.Count} projects",
             ToolResult.Artifact("programmeList", null, new { items }));
     }
 
@@ -1462,7 +1462,7 @@ public sealed partial class CopilotToolRegistry
     private static ToolResult NoRoutine(JsonElement input) =>
         ToolResult.Failure("routine.not_found",
             Read(input, "subroutineId") is { Length: > 0 } r
-                ? $"No code unit matches \"{r}\" in this programme. Try search_routines with a shorter substring."
+                ? $"No code unit matches \"{r}\" in this project. Try search_routines with a shorter substring."
                 : "Which code unit? Give its id or exact name (search_routines finds it).");
 
     private static ToolResult NoSpec(JsonElement input) =>

@@ -37,7 +37,7 @@ public sealed partial class CopilotToolRegistry
                     : ReadInt(input, "wave") is { } w ? $"wave {w}'s code units"
                     : ReadArray(input, "units").Count is var n and > 0 ? $"{n} code unit{(n == 1 ? "" : "s")}"
                     : "every code unit";
-                var sentence = $"assemble {what} of {corpus?.Name ?? "this programme"} into one application, then build it and run all its tests together";
+                var sentence = $"assemble {what} of {corpus?.Name ?? "this project"} into one application, then build it and run all its tests together";
                 var target = Read(input, "targetStack") is { Length: > 0 } t ? t.Trim().ToLowerInvariant() : Acceptance.AcceptanceService.Stack;
                 if (corpus is not null && target == Acceptance.AcceptanceService.Stack && ReadBoolOr(input, "acceptanceTests", true))
                 {
@@ -92,7 +92,7 @@ public sealed partial class CopilotToolRegistry
     private static async Task<ToolResult> AssembleModuleAsync(JsonElement input, ToolContext ctx)
     {
         var corpus = await ResolveCorpusAsync(input, ctx);
-        if (corpus is null) return ToolResult.Failure("corpus.not_found", "Which programme? Name it, or ask from its thread.");
+        if (corpus is null) return ToolResult.Failure("corpus.not_found", "Which project? Name it, or ask from its thread.");
         var target = Read(input, "targetStack") is { Length: > 0 } t ? t.Trim().ToLowerInvariant() : "java-spring";
         if (ModuleAssemblers.For(target) is null)
             return ToolResult.Failure("assembly.stack_unsupported", $"Only {string.Join(", ", ModuleAssemblers.Supported)} code can be assembled so far.");
@@ -168,7 +168,7 @@ public sealed partial class CopilotToolRegistry
         else
         {
             corpus = await ResolveCorpusAsync(input, ctx);
-            if (corpus is null) return (null, null, ToolResult.Failure("corpus.not_found", "Which programme? Name it, or ask from its thread."));
+            if (corpus is null) return (null, null, ToolResult.Failure("corpus.not_found", "Which project? Name it, or ask from its thread."));
             var rows = await ctx.Db.ModuleAssemblies.AsNoTracking()
                 .Where(x => x.CorpusId == corpus.Id && x.TargetStack == Acceptance.AcceptanceService.Stack)
                 .OrderByDescending(x => x.CreatedAt).Take(100).ToListAsync(ctx.Ct);

@@ -58,7 +58,7 @@ const specPage = (
 
 export const DOCK_META: DockMeta[] = [
   ...corpusPage('', 'programme', 'Programme', 'this project', [
-    s("What's the status of this programme?"),
+    s("What's the status of this project?"),
     s('Which code units are still unsigned?'),
     s('Show me the riskiest code units'),
   ]),
@@ -80,7 +80,7 @@ export const DOCK_META: DockMeta[] = [
   ...corpusPage('/pattern-analysis', 'discovery', 'Discovery', 'the pattern analysis', [
     s('Summarise the pattern clusters'),
     s('Which patterns are trivial accessors?'),
-    s('Survey the patterns in this programme'),
+    s('Survey the patterns in this project'),
   ]),
   ...corpusPage('/docs', 'discovery', 'Discovery', 'the documentation', [
     s("What's documented so far?"),
@@ -128,8 +128,8 @@ export const DOCK_META: DockMeta[] = [
     agentName: 'Programme',
     about: 'the portfolio',
     starters: () => [
-      s("What's the status of every programme?"),
-      s('Which programme has the most unsigned specs?'),
+      s("What's the status of every project?"),
+      s('Which project has the most unsigned specs?'),
       s('Show me the riskiest code units'),
     ],
   },

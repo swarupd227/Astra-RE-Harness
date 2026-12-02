@@ -106,7 +106,7 @@ export const AGENTS: Record<AgentId, AgentMeta> = {
   programme: {
     id: 'programme',
     name: 'Programme',
-    tagline: 'Cross-programme status, cost and telemetry.',
+    tagline: 'Cross-project status, cost and telemetry.',
     icon: LayoutDashboard,
     tone: 'text-sand-200',
     disc: 'bg-sand-200/15',

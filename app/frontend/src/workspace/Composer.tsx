@@ -14,7 +14,7 @@ export function Composer({
   streaming,
   disabled = false,
   hint,
-  placeholder = 'Ask Astra anything about this programme… (⏎ to send, ⇧⏎ newline)',
+  placeholder = 'Ask Astra anything about this project… (⏎ to send, ⇧⏎ newline)',
   autoFocus = false,
   compact = false,
   prefill = null,

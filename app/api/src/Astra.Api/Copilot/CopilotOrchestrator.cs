@@ -390,7 +390,7 @@ public sealed class CopilotOrchestrator
     {
         var markdown = string.IsNullOrWhiteSpace(state.FinalMarkdown) ? fallback : state.FinalMarkdown!;
         if (state.Suggestions.Count == 0 && state.RunId is not null)
-            state.Suggestions.Add(new SuggestionDto("What's the status?", "What's the status of this programme?"));
+            state.Suggestions.Add(new SuggestionDto("What's the status?", "What's the status of this project?"));
 
         var message = await _conversations.AppendAsync(new ConversationMessage
         {
@@ -781,7 +781,7 @@ public sealed class CopilotOrchestrator
     private static string Humanize(string tool, JsonElement input) => tool switch
     {
         "list_programmes" => "Listing the programmes",
-        "get_programme_status" => "Reading the programme status",
+        "get_programme_status" => "Reading the project status",
         "search_routines" => CopilotToolRegistry.Read(input, "query") is { Length: > 0 } q ? $"Searching code units for “{q}”" : "Listing code units",
         "read_routine" => $"Reading `{CopilotToolRegistry.Read(input, "subroutineId")}`",
         "get_spec" => "Loading the spec",

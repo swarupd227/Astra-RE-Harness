@@ -95,7 +95,7 @@ export function MissionControl({
         <div>
           <h2 className="text-h-md font-semibold text-ink-primary">Your migration estate</h2>
           <p className="mt-0.5 text-caption text-ink-secondary">
-            Where every programme stands, and what to do next. Ask the agents anything in the box below.
+            Where every project stands, and what to do next. Ask the agents anything in the box below.
           </p>
         </div>
         {programmes.length > 0 && (
@@ -104,7 +104,7 @@ export function MissionControl({
             data-testid="home-add-project"
             className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line px-3 py-1.5 text-caption font-medium text-ink-primary hover:border-volt hover:text-volt-ink focus-visible:outline-2 focus-visible:outline-volt"
           >
-            Add a programme <ArrowRight size={13} aria-hidden="true" />
+            Add a project <ArrowRight size={13} aria-hidden="true" />
           </Link>
         )}
       </div>
@@ -113,7 +113,7 @@ export function MissionControl({
       <ul className="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Estate summary">
         <Kpi
           icon={Layers}
-          label="Programmes"
+          label="Projects"
           value={formatInt(programmes.length)}
           sub={`${formatInt(t?.total)} code units`}
           to="/projects"
@@ -148,13 +148,13 @@ export function MissionControl({
 
       {programmes.length === 0 ? (
         <div className="rounded-xl border border-dashed border-line px-5 py-6 text-center">
-          <p className="text-body font-medium text-ink-primary">No programmes yet</p>
+          <p className="text-body font-medium text-ink-primary">No projects yet</p>
           <p className="mt-1 text-caption text-ink-secondary">Upload source or connect a repository to start.</p>
           <Link
             to="/projects/new"
             className="mt-3 inline-flex items-center gap-1.5 rounded-md bg-volt px-3 py-1.5 text-caption font-semibold text-on-volt"
           >
-            Add a programme <ArrowRight size={13} aria-hidden="true" />
+            Add a project <ArrowRight size={13} aria-hidden="true" />
           </Link>
         </div>
       ) : (
@@ -162,7 +162,7 @@ export function MissionControl({
           {/* Continue where you left off */}
           <div>
             <h3 className="label mb-2">Continue where you left off</h3>
-            <ul className="grid gap-3 lg:grid-cols-3" aria-label="Recent programmes">
+            <ul className="grid gap-3 lg:grid-cols-3" aria-label="Recent projects">
               {recent.map((p) => (
                 <RecentCard key={p.corpusId} p={p} />
               ))}
@@ -183,7 +183,7 @@ export function MissionControl({
                 className={clsx('shrink-0 text-ink-tertiary transition-transform', !allOpen && '-rotate-90')}
                 aria-hidden="true"
               />
-              <span className="text-body font-medium text-ink-primary">All programmes</span>
+              <span className="text-body font-medium text-ink-primary">All projects</span>
               <span className="text-caption text-ink-secondary">{formatInt(programmes.length)}</span>
               <span className="ml-auto hidden w-64 md:block">
                 <FunnelBar counts={overview.totals} dense className="[&>div:last-child]:hidden" />
@@ -193,12 +193,12 @@ export function MissionControl({
               <div className="border-t border-line-subtle px-2 pb-2 pt-1">
                 <div className="px-2 py-3">
                   <div className="mb-2 flex items-baseline justify-between text-caption">
-                    <span className="text-ink-secondary">Across all programmes</span>
+                    <span className="text-ink-secondary">Across all projects</span>
                     <span className="font-mono tabular-nums text-ink-primary">{formatInt(t?.total)} code units</span>
                   </div>
                   <FunnelBar counts={overview.totals} />
                 </div>
-                <ul className="divide-y divide-line-subtle" aria-label="Programmes">
+                <ul className="divide-y divide-line-subtle" aria-label="Projects">
                   {programmes.map((p) => (
                     <ProgrammeRow key={p.corpusId} p={p} />
                   ))}

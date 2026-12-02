@@ -20,7 +20,7 @@ export function FunnelCard({ artifact, size }: ArtifactRenderProps) {
     <div className="space-y-3">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <span className={clsx('font-medium text-ink-primary', pane ? 'text-h-sm' : 'text-body')}>
-          {str(p.corpusName, 'Programme')}
+          {str(p.corpusName, 'Project')}
         </span>
         <span className="text-caption text-ink-tertiary">{formatLanguage(str(p.sourceLanguage) || null)}</span>
         <span className="ml-auto font-mono text-caption tabular-nums text-ink-secondary">

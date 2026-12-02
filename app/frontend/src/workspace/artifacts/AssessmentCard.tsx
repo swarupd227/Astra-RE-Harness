@@ -93,7 +93,7 @@ export function AssessmentCard({ artifact, size }: ArtifactRenderProps) {
     <div className="space-y-3" data-testid="assessment-card" data-effort={effortBand} data-risk={riskBand}>
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <span className={clsx('font-medium text-ink-primary', pane ? 'text-h-sm' : 'text-body')}>
-          {str(p.corpusName, 'Programme')}
+          {str(p.corpusName, 'Project')}
         </span>
         <span className="text-caption text-ink-tertiary">
           {str(p.sourceLanguage) === 'vb6' ? 'VB6 / VBA' : formatLanguage(str(p.sourceLanguage) || null)}

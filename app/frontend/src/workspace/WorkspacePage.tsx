@@ -24,8 +24,8 @@ import { formatInt, formatLanguage, personaLabel } from './format';
 
 const GLOBAL_STARTERS = (firstProgramme: string | null): Suggestion[] => {
   const s: Suggestion[] = [
-    { label: "What's the status of every programme?", intent: "What's the status of every programme?" },
-    { label: 'Which programme has the most unsigned specs?', intent: 'Which programme has the most unsigned specs?' },
+    { label: "What's the status of every project?", intent: "What's the status of every project?" },
+    { label: 'Which project has the most unsigned specs?', intent: 'Which project has the most unsigned specs?' },
   ];
   if (firstProgramme) {
     s.push({ label: `Survey the patterns in ${firstProgramme}`, intent: `Survey the patterns in ${firstProgramme}` });
@@ -35,8 +35,8 @@ const GLOBAL_STARTERS = (firstProgramme: string | null): Suggestion[] => {
 };
 
 const PROGRAMME_STARTERS: Suggestion[] = [
-  { label: "What's the status of this programme?", intent: "What's the status of this programme?" },
-  { label: 'Survey the patterns in this programme', intent: 'Survey the patterns in this programme' },
+  { label: "What's the status of this project?", intent: "What's the status of this project?" },
+  { label: 'Survey the patterns in this project', intent: 'Survey the patterns in this project' },
   { label: 'Which code units are still unsigned?', intent: 'Which code units are still unsigned?' },
   { label: 'Show me the riskiest code units', intent: 'Show me the riskiest code units' },
 ];
@@ -174,7 +174,7 @@ export function WorkspacePage() {
   // ── Derived header bits ───────────────────────────────────────────
   const persona = getPersona();
   const programme = conversation?.programme ?? null;
-  const title = isGlobal ? 'Home' : conversation?.title || programme?.name || 'Programme';
+  const title = isGlobal ? 'Home' : conversation?.title || programme?.name || 'Project';
   const firstProgramme = overviewQuery.data?.programmes?.[0]?.name ?? null;
   const starters = isGlobal ? GLOBAL_STARTERS(firstProgramme) : PROGRAMME_STARTERS;
   const loading = !conversationId ? globalQuery.isLoading : conv.isLoading;
@@ -196,7 +196,7 @@ export function WorkspacePage() {
           )}
           data-testid="workspace-kind"
         >
-          {isGlobal ? 'All programmes' : conversation?.kind ?? 'programme'}
+          {isGlobal ? 'All projects' : conversation?.kind === 'programme' || !conversation?.kind ? 'project' : conversation.kind}
         </span>
         <div className="min-w-0 flex-1">
           {loading && !conversation ? (
@@ -279,7 +279,7 @@ export function WorkspacePage() {
               empty={
                 <EmptyThread
                   lead
-                  title={isGlobal ? 'What would you like to do?' : `Ask about ${programme?.name ?? 'this programme'}.`}
+                  title={isGlobal ? 'What would you like to do?' : `Ask about ${programme?.name ?? 'this project'}.`}
                   body="Astra routes what you ask to Discovery, Spec, Migration, Validation and the rest — and they answer here with cards you can open."
                   starters={starters}
                   onPick={onSuggestion}
@@ -294,11 +294,11 @@ export function WorkspacePage() {
             onCancel={conv.cancel}
             streaming={conv.streaming}
             disabled={!conversationId || !conv.conversation}
-            hint={`Acting as ${personaLabel(persona)}${programme ? ` · ${programme.name}` : isGlobal ? ' · all programmes' : ''}`}
+            hint={`Acting as ${personaLabel(persona)}${programme ? ` · ${programme.name}` : isGlobal ? ' · all projects' : ''}`}
             placeholder={
               isGlobal
-                ? 'Ask Astra anything about your programmes… (⏎ to send, ⇧⏎ newline)'
-                : 'Ask Astra anything about this programme… (⏎ to send, ⇧⏎ newline)'
+                ? 'Ask Astra anything about your projects… (⏎ to send, ⇧⏎ newline)'
+                : 'Ask Astra anything about this project… (⏎ to send, ⇧⏎ newline)'
             }
           />
         </section>

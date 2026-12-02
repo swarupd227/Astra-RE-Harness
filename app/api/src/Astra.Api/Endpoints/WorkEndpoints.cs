@@ -25,7 +25,7 @@ public static class WorkEndpoints
             WorkRunBody body, WorkRunService work, AppDbContext db, DevPersonaContext actor, HttpContext http, CancellationToken ct) =>
         {
             var corpus = await db.Corpora.AsNoTracking().FirstOrDefaultAsync(c => c.Id == body.CorpusId, ct);
-            if (corpus is null) return Error(new(404, "corpus.not_found", "No such programme."));
+            if (corpus is null) return Error(new(404, "corpus.not_found", "No such project."));
             var stages = WorkStages.Normalise(body.Stages);
             if (!WorkRunService.MayRun(actor.Persona, stages))
                 return Error(new(403, "persona.forbidden", "Queueing agent work needs the engineer persona (admin may queue spec drafting only)."));
