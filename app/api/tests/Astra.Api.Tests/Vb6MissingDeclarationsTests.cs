@@ -50,6 +50,23 @@ public class Vb6MissingDeclarationsTests
     }
 
     [Fact]
+    public void The_same_name_on_an_unrelated_type_does_not_count_and_an_earlier_missing_file_is_kept()
+    {
+        var files = Vb6MissingDeclarations.Fill(
+            [Code("static void R() { if (!mApFile.FileExists(\"x\")) HandleError(1); }"),
+             new("src/Stubs/Scripting/FileSystemObject.cs", "csharp",
+                 "namespace Faithful.Vb6App;\npublic class FileSystemObject { public bool FileExists(string p) => true; }\n", []),
+             new("src/Stubs/Units/mApFile.Missing.cs", "csharp",
+                 "namespace Faithful.Vb6App;\npublic static partial class mApFile\n{\n    public static object HandleError(short tintFNum = 0, string tstrPathFile = \"\") => throw new NotImplementedException();\n}\n", [])],
+            Symbols, UnitSource, "ScheduleMod", isModule: true);
+
+        var apFile = files.Single(f => f.Path == "src/Stubs/Units/mApFile.Missing.cs").Content;
+        Assert.Contains("public static bool FileExists(string psFilename, bool pbNoNetworkCheck = false)", apFile);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(apFile, "HandleError\\("));   // kept once, not dropped or repeated
+        Assert.Empty(Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(apFile).GetDiagnostics());
+    }
+
+    [Fact]
     public void Nothing_is_added_when_everything_used_is_declared()
     {
         var code = Code("public const string SUPER_DELUXE_SPEC_FILE = \"x\"; static void R() { var s = SUPER_DELUXE_SPEC_FILE; }");

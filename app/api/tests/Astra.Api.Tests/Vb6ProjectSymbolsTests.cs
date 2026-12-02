@@ -7,6 +7,41 @@ namespace Astra.Api.Tests;
 public class Vb6ProjectSymbolsTests
 {
     [Fact]
+    public void Every_part_of_a_unit_gets_the_usings_of_all_its_parts()
+    {
+        var p1 = new FaithfulConversion.PackageFile("src/ScheduleMod.cs", "csharp",
+            "using Faithful.Vb6;\nusing static Faithful.Vb6App.mApFile;\nnamespace Faithful.Vb6App;\npublic static partial class ScheduleMod { static void A() { var n = maxRecs; } }\n", []);
+        var p3 = new FaithfulConversion.PackageFile("src/ScheduleMod.Part3.cs", "csharp",
+            "namespace Faithful.Vb6App;\nusing static Globals;\npublic static partial class ScheduleMod { static void B() { var n = maxRecs; } }\n", []);
+        var stub = new FaithfulConversion.PackageFile("src/Stubs/Units/mApFile.cs", "csharp",
+            "namespace Faithful.Vb6App;\npublic static partial class mApFile { public static int maxRecs = 0; }\n", []);
+        var files = FaithfulParts.UnifyOwnUsings([p1, p3, stub], "ScheduleMod");
+        var part3 = files[1].Content;
+        Assert.Contains("using static Faithful.Vb6App.mApFile;", part3);
+        Assert.Contains("using Faithful.Vb6;", part3);
+        Assert.True(part3.IndexOf("namespace Faithful.Vb6App;") < part3.IndexOf("using static Faithful.Vb6App.mApFile;"));
+        Assert.Contains("using static Globals;", files[0].Content);
+        Assert.Equal(stub.Content, files[2].Content);   // stubs are not touched
+        Assert.Empty(Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(part3).GetDiagnostics());
+    }
+
+    [Fact]
+    public void A_bare_enum_member_is_qualified_with_its_only_enum()
+    {
+        var own = new FaithfulConversion.PackageFile("src/ScheduleMod.Part3.cs", "csharp",
+            "namespace Faithful.Vb6App;\npublic static partial class ScheduleMod { static void B(cShowError e) { e.ShowMessage(cErrorCritical); var x = cErrorType.cErrorCritical; } }\n", []);
+        var stub = new FaithfulConversion.PackageFile("src/Stubs/Units/cShowError.cs", "csharp",
+            "namespace Faithful.Vb6App;\npublic enum cErrorType { cErrorCritical = 1, cErrorWarning = 2 }\npublic class cShowError { public void ShowMessage(cErrorType t) { } }\n", []);
+        var files = FaithfulParts.QualifyBareEnumMembers([own, stub], "ScheduleMod");
+        Assert.Contains("e.ShowMessage(cErrorType.cErrorCritical)", files[0].Content);
+        Assert.Contains("var x = cErrorType.cErrorCritical;", files[0].Content);   // already qualified: unchanged
+        Assert.DoesNotContain("cErrorType.cErrorType", files[0].Content);
+
+        var shadowed = own with { Content = own.Content.Replace("static void B(", "static int cErrorCritical; static void B(") };
+        Assert.Equal(shadowed.Content, FaithfulParts.QualifyBareEnumMembers([shadowed, stub], "ScheduleMod")[0].Content);
+    }
+
+    [Fact]
     public void A_file_mixing_file_scoped_and_block_namespaces_gets_one_block_around_it()
     {
         var f = new FaithfulConversion.PackageFile("src/Stubs/Units/A.cs", "csharp",

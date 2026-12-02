@@ -22,13 +22,15 @@ public static class FaithfulParts
     public static readonly HashSet<string> RuntimeTypeNames = new(StringComparer.Ordinal)
     {
         "Vb", "App", "Err", "Screen", "Forms", "Layout", "VbForm", "VbKey", "VbColor", "VbConst", "VbMousePointer",
-        "VbMsgBoxStyle", "VbMsgBoxResult", "VbException", "VbPicture", "VbFont",
+        "VbMsgBoxStyle", "VbMsgBoxResult", "VbException", "VbPicture", "VbFont", "VbToolbarButton", "VbToolbarButtons",
     };
 
     /// <param name="ownClass">The unit's own class: a stub file never declares it (another part writes the real members).</param>
     public static List<FaithfulConversion.PackageFile> Dedupe(IReadOnlyList<FaithfulConversion.PackageFile> files, string? ownClass = null)
     {
-        files = UnqualifyTopLevelTypes(HoistSelfNamedConstants(files.Select(f => RewriteFunctionNameReturns(RewriteVb6Calls(FixMixedNamespaces(DropForbiddenStubTypes(f, ownClass))))).ToList()));
+        files = UnifyOwnUsings(files.Select(f => FixMixedNamespaces(DropForbiddenStubTypes(f, ownClass))).ToList(), ownClass);
+        files = UnqualifyTopLevelTypes(HoistSelfNamedConstants(files.Select(f => RewriteFunctionNameReturns(RewriteVb6Calls(f))).ToList()));
+        files = QualifyBareEnumMembers(files.ToList(), ownClass);
         var seenMembers = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);   // type → member keys
         var typesWithAttributes = new HashSet<string>(StringComparer.Ordinal);
         var enums = new HashSet<string>(StringComparer.Ordinal);   // enums already declared (an enum cannot be partial)
@@ -425,6 +427,96 @@ public static class FaithfulParts
         }
     }
 
+    /// <summary>The unit's own (non-stub, non-reserved) files: those that declare a part of its class.</summary>
+    private static bool IsOwnFile(FaithfulConversion.PackageFile f, string ownClass, CompilationUnitSyntax root) =>
+        f.Path.StartsWith("src/", StringComparison.OrdinalIgnoreCase) && f.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+        && !f.Path.StartsWith("src/Stubs/", StringComparison.OrdinalIgnoreCase) && !FaithfulConversion.IsReserved(f.Path)
+        && root.DescendantNodes().OfType<ClassDeclarationSyntax>().Any(c => c.Identifier.Text == ownClass);
+
+    /// <summary>
+    /// Each part of a unit is written by its own call and brings its own <c>using</c> list, so one part can reach another
+    /// module's members unqualified (<c>using static …mApFile</c>) and the next cannot (CS0103 on <c>maxRecs</c>,
+    /// <c>HandleError</c>). VB6 had one namespace for the whole unit: every own file gets the union of the parts' usings.
+    /// </summary>
+    internal static List<FaithfulConversion.PackageFile> UnifyOwnUsings(List<FaithfulConversion.PackageFile> files, string? ownClass)
+    {
+        if (string.IsNullOrEmpty(ownClass)) return files;
+        var own = new Dictionary<int, HashSet<string>>();
+        for (var i = 0; i < files.Count; i++)
+        {
+            var root = CSharpSyntaxTree.ParseText(files[i].Content).GetCompilationUnitRoot();
+            if (root.ContainsDiagnostics || !IsOwnFile(files[i], ownClass, root)) continue;
+            own[i] = root.DescendantNodes().OfType<UsingDirectiveSyntax>().Where(u => u.Alias is null)
+                .Select(u => u.WithoutTrivia().NormalizeWhitespace().ToFullString()).ToHashSet(StringComparer.Ordinal);
+        }
+        if (own.Count < 2) return files;
+        var all = own.Values.SelectMany(s => s).ToHashSet(StringComparer.Ordinal);
+        var result = files.ToList();
+        foreach (var (i, has) in own)
+        {
+            var add = all.Where(u => !has.Contains(u)).OrderBy(u => u, StringComparer.Ordinal).ToList();
+            if (add.Count == 0) continue;
+            // After a file-scoped namespace line when there is one, so a relative name (using static mApFile;) resolves
+            // the same way it did in the part that wrote it.
+            var content = result[i].Content;
+            var ns = FileScopedNamespace.Match(content);
+            var at = ns.Success ? ns.Index + ns.Length : 0;
+            var block = (ns.Success ? "\n" : "") + string.Join("\n", add) + (ns.Success ? "" : "\n");
+            result[i] = result[i] with { Content = content.Insert(at, block) };
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// VB6 lets an enum member be used bare (<c>cErrorCritical</c>); C# needs its enum (<c>cErrorType.cErrorCritical</c>).
+    /// In the unit's own files, a bare name that nothing declares except exactly one enum member is qualified with that enum.
+    /// </summary>
+    internal static List<FaithfulConversion.PackageFile> QualifyBareEnumMembers(List<FaithfulConversion.PackageFile> files, string? ownClass)
+    {
+        if (string.IsNullOrEmpty(ownClass)) return files;
+        var roots = files.Select(f => f.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+            ? CSharpSyntaxTree.ParseText(f.Content).GetCompilationUnitRoot() : null).ToList();
+        var enumOf = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);   // member → qualified enum names
+        var otherwise = new HashSet<string>(StringComparer.Ordinal);                      // names declared as anything else
+        foreach (var root in roots.Where(r => r is not null))
+            foreach (var n in root!.DescendantNodes())
+                switch (n)
+                {
+                    case EnumMemberDeclarationSyntax e when e.Parent is EnumDeclarationSyntax en:
+                        var qualified = string.Join(".",
+                            en.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Reverse().Select(x => x.Name.ToString())
+                                .Where(x => x != "Faithful.Vb6App")
+                                .Concat(en.AncestorsAndSelf().OfType<BaseTypeDeclarationSyntax>().Reverse().Select(t => t.Identifier.Text)));
+                        (enumOf.TryGetValue(e.Identifier.Text, out var s) ? s : enumOf[e.Identifier.Text] = new(StringComparer.Ordinal)).Add(qualified);
+                        break;
+                    case MethodDeclarationSyntax m: otherwise.Add(m.Identifier.Text); break;
+                    case PropertyDeclarationSyntax p: otherwise.Add(p.Identifier.Text); break;
+                    case VariableDeclaratorSyntax v: otherwise.Add(v.Identifier.Text); break;
+                    case ParameterSyntax p: otherwise.Add(p.Identifier.Text); break;
+                    case BaseTypeDeclarationSyntax t: otherwise.Add(t.Identifier.Text); break;
+                    case SingleVariableDesignationSyntax d: otherwise.Add(d.Identifier.Text); break;
+                    case ForEachStatementSyntax fe: otherwise.Add(fe.Identifier.Text); break;
+                }
+        if (enumOf.Count == 0) return files;
+        var result = files.ToList();
+        for (var i = 0; i < files.Count; i++)
+        {
+            var root = roots[i];
+            if (root is null || root.ContainsDiagnostics || !IsOwnFile(files[i], ownClass, root)) continue;
+            var targets = root.DescendantNodes().OfType<IdentifierNameSyntax>()
+                .Where(id => enumOf.TryGetValue(id.Identifier.Text, out var e) && e.Count == 1 && !otherwise.Contains(id.Identifier.Text))
+                .Where(id => !(id.Parent is MemberAccessExpressionSyntax ma && ma.Name == id) && id.Parent is not QualifiedNameSyntax
+                             && id.Parent is not NameColonSyntax && id.Parent is not NameEqualsSyntax)
+                .OrderByDescending(id => id.SpanStart).ToList();
+            if (targets.Count == 0) continue;
+            var text = files[i].Content;
+            foreach (var id in targets)
+                text = text.Remove(id.SpanStart, id.Span.Length).Insert(id.SpanStart, $"{enumOf[id.Identifier.Text].Single()}.{id.Identifier.Text}");
+            result[i] = result[i] with { Content = text };
+        }
+        return result;
+    }
+
     private static readonly System.Text.RegularExpressions.Regex FileScopedNamespace = new(
         @"^[ \t]*namespace[ \t]+([\w.]+)[ \t]*;[ \t]*\r?$", System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.Compiled);
 
@@ -456,7 +548,8 @@ public static class FaithfulParts
     {
         if (!f.Path.StartsWith("src/", StringComparison.OrdinalIgnoreCase) || FaithfulConversion.IsReserved(f.Path)
             || !f.Content.Contains("using Faithful.Vb6;", StringComparison.Ordinal)) return f;
-        var rewritten = FileGetCall.Replace(f.Content, "Vb.FileGet(");
+        // VbMousePointer holds int constants (MousePointer is an int everywhere in the runtime): a cast to it is a cast to int.
+        var rewritten = FileGetCall.Replace(f.Content, "Vb.FileGet(").Replace("(VbMousePointer)", "(int)", StringComparison.Ordinal);
         return ReferenceEquals(rewritten, f.Content) || rewritten == f.Content ? f : f with { Content = rewritten };
     }
 

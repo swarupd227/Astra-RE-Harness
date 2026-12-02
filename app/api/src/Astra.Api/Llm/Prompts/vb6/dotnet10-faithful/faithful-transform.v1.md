@@ -42,7 +42,11 @@ You are given:
    Vb.DoEvents/Vb.FileGet/Vb.SendKeys/Vb.LoadResPicture/Vb.LoadPicture/Vb.vbModal, VbMsgBoxStyle/VbMsgBoxResult, App (Path, Title, EXEName, Dialogs), Err (Number,
    Description, Source, Set(ex), Clear(), Raise(n, src, desc)), VbException, VbForm (Load, Show, Hide, Unload,
    Refresh, Caption, Visible, protected virtual Form_Load / Form_Unload(ref short cancel)), VbFormView<TForm>,
-   Forms.Get<T>() / Forms.Release<T>(), Layout.Style(control) / Layout.FormStyle(form). Never redefine any of these.
+   Forms.Get<T>() / Forms.Release<T>(), Layout.Style(control) / Layout.FormStyle(form), Toolbar members on
+   VbActiveXControl (Buttons[i] / Buttons["key"] → VbToolbarButton, Buttons.Add(index, key, caption, style, image),
+   Buttons.Clear(), ImageList, AllowCustomize), Scripting.Dictionary as Dictionary<object, object> with Exists/Keys/
+   Items/Item(key)/RemoveAll (a dictionary whose source sets CompareMode = vbTextCompare is created with
+   `new Dictionary<object, object>(VbTextKeyComparer.Instance)`). Never redefine any of these.
 
 Rules:
 1. **Files and names.** Every file uses `namespace Faithful.Vb6App;` (file-scoped) and starts its usings with

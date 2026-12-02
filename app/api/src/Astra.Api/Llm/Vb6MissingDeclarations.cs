@@ -65,25 +65,37 @@ public static class Vb6MissingDeclarations
             .GroupBy(d => d.Name, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
         if (known.Count == 0) return files.ToList();
 
-        var declared = new HashSet<string>(StringComparer.Ordinal);
+        // A name counts as declared only where it would resolve: in its owning module's class, in the unit's own class,
+        // or in another module class / Globals (which a using static would make ambiguous). The same name on an
+        // unrelated type (FileSystemObject.FileExists) does not declare mApFile.FileExists.
+        var typeNames = new HashSet<string>(StringComparer.Ordinal);
+        var membersOf = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var used = new HashSet<string>(StringComparer.Ordinal);
+        void AddMember(SyntaxNode n, string name)
+        {
+            var owner = n.Ancestors().OfType<BaseTypeDeclarationSyntax>().FirstOrDefault()?.Identifier.Text;
+            if (owner is null) return;
+            (membersOf.TryGetValue(owner, out var s) ? s : membersOf[owner] = new(StringComparer.Ordinal)).Add(name);
+        }
         foreach (var f in files.Where(f => f.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)))
         {
             var root = CSharpSyntaxTree.ParseText(f.Content).GetCompilationUnitRoot();
             foreach (var n in root.DescendantNodes())
                 switch (n)
                 {
-                    case BaseTypeDeclarationSyntax t: declared.Add(t.Identifier.Text); break;
-                    case MethodDeclarationSyntax m: declared.Add(m.Identifier.Text); break;
-                    case PropertyDeclarationSyntax p: declared.Add(p.Identifier.Text); break;
-                    case VariableDeclaratorSyntax v: declared.Add(v.Identifier.Text); break;
-                    case ParameterSyntax p: declared.Add(p.Identifier.Text); break;
-                    case EnumMemberDeclarationSyntax e: declared.Add(e.Identifier.Text); break;
+                    case BaseTypeDeclarationSyntax t: typeNames.Add(t.Identifier.Text); break;
+                    case MethodDeclarationSyntax m: AddMember(m, m.Identifier.Text); break;
+                    case PropertyDeclarationSyntax p: AddMember(p, p.Identifier.Text); break;
+                    case VariableDeclaratorSyntax v when v.Parent?.Parent is FieldDeclarationSyntax: AddMember(v, v.Identifier.Text); break;
+                    case EnumMemberDeclarationSyntax e: AddMember(e, e.Identifier.Text); break;
                     case IdentifierNameSyntax i when !FaithfulConversion.IsReserved(f.Path) && !f.Path.StartsWith("src/Stubs/", StringComparison.OrdinalIgnoreCase):
                         used.Add(i.Identifier.Text); break;
                 }
         }
-        var missing = used.Where(u => !declared.Contains(u) && known.ContainsKey(u)).Select(u => known[u]).ToList();
+        var resolvers = known.Values.Select(d => d.Owner).Append(className).Append("Globals").ToHashSet(StringComparer.Ordinal);
+        bool Resolves(string name) => typeNames.Contains(name)
+            || resolvers.Any(t => membersOf.TryGetValue(t, out var s) && s.Contains(name));
+        var missing = used.Where(u => known.ContainsKey(u) && !Resolves(u)).Select(u => known[u]).ToList();
         if (missing.Count == 0) return files.ToList();
 
         var result = files.ToList();
@@ -102,8 +114,16 @@ public static class Vb6MissingDeclarations
             foreach (var m in members) sb.Append("    ").Append(m).Append('\n');
             sb.Append("}\n");
             var existing = result.FindIndex(f => string.Equals(f.Path, path, StringComparison.OrdinalIgnoreCase));
-            var file = new FaithfulConversion.PackageFile(path, "csharp", sb.ToString(), []);
-            if (existing >= 0) result[existing] = file; else result.Add(file);
+            if (existing >= 0)
+            {
+                // Keep what an earlier merge added (those members now count as declared and would otherwise be lost).
+                var old = result[existing].Content;
+                var close = old.LastIndexOf('}');
+                if (close < 0) continue;
+                var added = string.Concat(members.Select(m => "    " + m + "\n"));
+                result[existing] = result[existing] with { Content = old[..close] + added + old[close..] };
+            }
+            else result.Add(new FaithfulConversion.PackageFile(path, "csharp", sb.ToString(), []));
         }
         return result;
     }

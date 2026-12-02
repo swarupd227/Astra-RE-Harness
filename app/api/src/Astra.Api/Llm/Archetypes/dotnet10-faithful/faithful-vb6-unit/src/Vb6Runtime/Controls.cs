@@ -94,6 +94,55 @@ public class VbActiveXControl : VbControl
     public bool Locked { get; set; }
     public int ListIndex { get; set; } = -1;
     public object? this[string property] { get => _bag.GetValueOrDefault(property); set => _bag[property] = value; }
+
+    // MSComctlLib.Toolbar — the ActiveX control VB6 apps use most: tlb.Buttons(1).Enabled, tlb.Buttons.Add ..., tlb.ImageList.
+    public VbToolbarButtons Buttons { get; } = new();
+    public object? ImageList { get; set; }
+    public bool AllowCustomize { get; set; } = true;
+}
+
+/// <summary>One button of a VB6 Toolbar (<c>MSComctlLib.Button</c>).</summary>
+public class VbToolbarButton
+{
+    public string Key { get; set; } = "";
+    public string Caption { get; set; } = "";
+    public string ToolTipText { get; set; } = "";
+    public string Description { get; set; } = "";
+    public object? Image { get; set; }
+    public object? Tag { get; set; }
+    public int Style { get; set; }
+    public int Value { get; set; }
+    public int Index { get; internal set; }
+    public bool Enabled { get; set; } = true;
+    public bool Visible { get; set; } = true;
+}
+
+/// <summary>A Toolbar's <c>Buttons</c> collection: 1-based like VB6, also by key; <c>Add(index, key, caption, style, image)</c>.</summary>
+public class VbToolbarButtons : IEnumerable<VbToolbarButton>
+{
+    private readonly List<VbToolbarButton> _items = [];
+    public int Count => _items.Count;
+    public VbToolbarButton this[int index] => _items[index - 1];
+    public VbToolbarButton this[string key] => _items.First(b => string.Equals(b.Key, key, StringComparison.OrdinalIgnoreCase));
+    public VbToolbarButton this[object indexOrKey] => indexOrKey is string s ? this[s] : this[Convert.ToInt32(indexOrKey)];
+
+    public VbToolbarButton Add(object? index = null, object? key = null, object? caption = null, object? style = null, object? image = null)
+    {
+        var b = new VbToolbarButton
+        {
+            Key = key?.ToString() ?? "", Caption = caption?.ToString() ?? "", Image = image,
+            Style = style is null ? 0 : Convert.ToInt32(style),
+        };
+        var at = index is null ? _items.Count : Math.Clamp(Convert.ToInt32(index) - 1, 0, _items.Count);
+        _items.Insert(at, b);
+        for (var i = 0; i < _items.Count; i++) _items[i].Index = i + 1;
+        return b;
+    }
+
+    public void Remove(object indexOrKey) { _items.Remove(this[indexOrKey]); for (var i = 0; i < _items.Count; i++) _items[i].Index = i + 1; }
+    public void Clear() => _items.Clear();
+    public IEnumerator<VbToolbarButton> GetEnumerator() => _items.GetEnumerator();
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
 }
 
 /// <summary>VB6 CommonDialog (comdlg32.ocx): the dialogs are answered by the host; the properties keep their VB6 names.</summary>
@@ -453,4 +502,35 @@ public static class VbDictionaryExtensions
     public static object[] Keys(this Dictionary<object, object> d, int _ = 0) => d.Keys.ToArray();
     public static object[] Items(this Dictionary<object, object> d) => d.Values.ToArray();
     public static void RemoveAll(this Dictionary<object, object> d) => d.Clear();
+
+    /// <summary><c>dict.Item(key)</c>: Scripting.Dictionary returns Empty (and adds the key) when it is missing.</summary>
+    public static object? Item(this Dictionary<object, object> d, object key)
+    {
+        if (d.TryGetValue(key, out var v)) return v;
+        d[key] = null!;
+        return null;
+    }
+
+    extension(Dictionary<object, object> d)
+    {
+        /// <summary>
+        /// Scripting.Dictionary.CompareMode. A .NET dictionary's comparer is fixed when it is created, so setting this
+        /// changes nothing: a dictionary that needs text (case-insensitive) keys must be created with
+        /// <c>new Dictionary&lt;object, object&gt;(VbTextKeyComparer.Instance)</c>.
+        /// </summary>
+        public Microsoft.VisualBasic.CompareMethod CompareMode
+        {
+            get => d.Comparer is VbTextKeyComparer ? Microsoft.VisualBasic.CompareMethod.Text : Microsoft.VisualBasic.CompareMethod.Binary;
+            set { }
+        }
+    }
+}
+
+/// <summary>Scripting.Dictionary with CompareMode = vbTextCompare: string keys compare without regard to case.</summary>
+public sealed class VbTextKeyComparer : IEqualityComparer<object>
+{
+    public static readonly VbTextKeyComparer Instance = new();
+    public new bool Equals(object? x, object? y) => x is string a && y is string b
+        ? string.Equals(a, b, StringComparison.OrdinalIgnoreCase) : object.Equals(x, y);
+    public int GetHashCode(object o) => o is string s ? StringComparer.OrdinalIgnoreCase.GetHashCode(s) : o.GetHashCode();
 }
