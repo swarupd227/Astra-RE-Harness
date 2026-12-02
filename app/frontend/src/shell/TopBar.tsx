@@ -93,11 +93,14 @@ export function TopBar({ onOpenHelp, onOpenNav }: { onOpenHelp: () => void; onOp
           <PlatformStatus />
           {import.meta.env.DEV && <Badge tone="neutral" className="hidden font-mono md:inline-flex">DEV</Badge>}
           <AgentDockToggle className={iconButton} />
-          <Tooltip content="Keyboard shortcuts (?)">
-            <button type="button" onClick={onOpenHelp} className={iconButton} aria-label="Open keyboard help">
-              <CircleHelp className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </Tooltip>
+          {/* Keyboard shortcuts mean nothing on a phone, and without this button the bar fits 375 px (E46). */}
+          <span className="hidden sm:inline-flex">
+            <Tooltip content="Keyboard shortcuts (?)">
+              <button type="button" onClick={onOpenHelp} className={iconButton} aria-label="Open keyboard help">
+                <CircleHelp className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </Tooltip>
+          </span>
           <Tooltip content={`Switch to ${nextTheme} theme`}>
             <button
               type="button"
