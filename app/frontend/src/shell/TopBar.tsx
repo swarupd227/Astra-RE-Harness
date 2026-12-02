@@ -57,10 +57,24 @@ export function TopBar({ onOpenHelp, onOpenNav }: { onOpenHelp: () => void; onOp
           <ol className="flex min-w-0 items-center gap-1 text-caption text-ink-secondary">
             {meta.crumbs.map((crumb, idx) => {
               const last = idx === meta.crumbs.length - 1;
+              // On a narrow screen only the current page shows, so the way back is one link to the nearest parent
+              // (the chevrons alone left "› ›" with nothing to click).
+              const parent = last ? [...meta.crumbs.slice(0, idx)].reverse().find((c) => c.href) : undefined;
               return (
                 <Fragment key={`${crumb.label}-${idx}`}>
+                  {parent?.href && (
+                    <li className="shrink-0 sm:hidden">
+                      <Link
+                        to={parent.href}
+                        className="rounded-sm transition-colors duration-fast hover:text-ink-primary"
+                        data-testid="breadcrumb-back"
+                      >
+                        ‹ {parent.label}
+                      </Link>
+                    </li>
+                  )}
                   {idx > 0 && (
-                    <li aria-hidden="true" className="shrink-0">
+                    <li aria-hidden="true" className="hidden shrink-0 sm:block">
                       <ChevronRight className="h-3.5 w-3.5 text-ink-tertiary" />
                     </li>
                   )}

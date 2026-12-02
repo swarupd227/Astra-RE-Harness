@@ -93,10 +93,13 @@ export function DependencyGraphPage() {
     const visibleEdges = graph.data.edges.filter(
       (e) => !(hideSharedStorage && e.type === 'shared-storage'),
     );
+    // A routine no plan has put in a wave yet is drawn in readable secondary ink, not the border colour (which all but
+    // vanished on the dark canvas and made a project without a plan look like a blank page).
+    const unplanned = themeHex('ink-secondary', theme);
     const elements: cytoscape.ElementDefinition[] = [
       ...graph.data.nodes.map((n) => {
         const wave = waveByRoutine.get(n.id);
-        const accent = wave !== undefined ? ct.wave[Math.min(5, wave) as 1 | 2 | 3 | 4 | 5] : ct.neutral;
+        const accent = wave !== undefined ? ct.wave[Math.min(5, wave) as 1 | 2 | 3 | 4 | 5] : unplanned;
         return {
           data: {
             id: n.id,
@@ -129,12 +132,12 @@ export function DependencyGraphPage() {
           selector: 'node',
           style: {
             'background-color': 'data(accent)',
-            'background-opacity': 0.18,
+            'background-opacity': 0.28,
             'border-color': 'data(accent)',
             'border-width': 2,
-            'border-opacity': 0.9,
+            'border-opacity': 1,
             label: 'data(label)',
-            'font-size': 9,
+            'font-size': 12,
             color: ink,
             'font-weight': 600,
             'text-valign': 'bottom',

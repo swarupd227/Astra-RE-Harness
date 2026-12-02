@@ -41,6 +41,35 @@ public sealed class ExtractionPipeline
     /// May this routine's spec be drafted (again)? From PARSED or DRAFT, and from IN_REVIEW only when the spec there
     /// has no claims: nothing has been reviewed and nothing can be signed, so drafting it again is the way forward.
     /// </summary>
+    /// <summary>The spec without its outside_requests when the routine neither sends nor calls a sender, else null.</summary>
+    private async Task<JsonElement?> GroundOutsideRequestsAsync(Subroutine sub, JsonElement spec, string fileText, CancellationToken ct)
+    {
+        if (!spec.TryGetProperty("outside_requests", out var osr) || osr.ValueKind != JsonValueKind.Array || osr.GetArrayLength() == 0)
+            return null;
+        var versionId = sub.SourceFile!.SourceVersionId;
+        var siblings = await _db.Subroutines.AsNoTracking().Include(s => s.SourceFile)
+            .Where(s => s.SourceFile!.SourceVersionId == versionId).ToListAsync(ct);
+        var byName = siblings.GroupBy(s => s.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var files = new Dictionary<string, string>();
+        string? LinesOf(string name)
+        {
+            if (!byName.TryGetValue(name, out var s) || s.SourceFile is null) return null;
+            if (!files.TryGetValue(s.SourceFile.BlobUri, out var text))
+            {
+                text = s.SourceFile.BlobUri == sub.SourceFile.BlobUri ? fileText : _blob.GetTextAsync(s.SourceFile.BlobUri, ct).GetAwaiter().GetResult();
+                files[s.SourceFile.BlobUri] = text;
+            }
+            return ProjectContextRules.UnitSlice(text, s.LineStart, s.LineEnd);
+        }
+        IReadOnlyCollection<string> CalleesOf(Subroutine s) =>
+            s.CalledSubroutines is { } doc && doc.RootElement.ValueKind == JsonValueKind.Array
+                ? doc.RootElement.EnumerateArray().Select(e => e.ValueKind == JsonValueKind.String ? e.GetString() : e.TryGetProperty("name", out var n) ? n.GetString() : null)
+                    .Where(n => !string.IsNullOrEmpty(n)).Select(n => n!).ToList()
+                : Array.Empty<string>();
+        return Validation.WorkbookEquivalence.OutsideRequestGrounding.Ground(spec, ProjectContextRules.UnitSlice(fileText, sub.LineStart, sub.LineEnd),
+            CalleesOf(sub), name => byName.TryGetValue(name, out var s) ? CalleesOf(s) : Array.Empty<string>(), LinesOf);
+    }
+
     public static async Task<bool> MayDraftAsync(
         AppDbContext db, Persistence.Entities.Subroutine sub, Schemas.SpecSchema? schema, CancellationToken ct)
     {
@@ -391,6 +420,22 @@ public sealed class ExtractionPipeline
                               $"({string.Join(", ", uncited.Take(5))}{(uncited.Count > 5 ? ", …" : "")}). Background documentation is not evidence; review these claims against the source.",
                     claims = uncited,
                 });
+        }
+
+        // An outside request is claimed only by a routine that sends it (its own lines, or a routine it calls): the evidence
+        // decides, not the writer. A body builder that returns the text sends nothing; its caller carries the claim.
+        if (reviewable && sourceLanguage == "vb6")
+        {
+            var grounded = await GroundOutsideRequestsAsync(sub, specElement, sourceText, ct);
+            if (grounded is { } g)
+            {
+                specElement = g;
+                yield return new("warning", new
+                {
+                    code = "outside_request_not_sent",
+                    message = $"`{sub.Name}` neither sends a request nor calls a routine that does, so its outside-request claim was dropped; the routine that sends it carries the claim.",
+                });
+            }
         }
 
         var llmCall = new LlmCall
