@@ -551,8 +551,10 @@ public static class FaithfulParts
     /// </summary>
     internal static FaithfulConversion.PackageFile FixRefDefaultsInStubs(FaithfulConversion.PackageFile f)
     {
-        if (!f.Path.StartsWith("src/Stubs/", StringComparison.OrdinalIgnoreCase) || !f.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+        if (!f.Path.StartsWith("src/", StringComparison.OrdinalIgnoreCase) || !f.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+            || FaithfulConversion.IsReserved(f.Path)
             || !f.Content.Contains("ref ", StringComparison.Ordinal) && !f.Content.Contains("out ", StringComparison.Ordinal)) return f;
+        var isStub = f.Path.StartsWith("src/Stubs/", StringComparison.OrdinalIgnoreCase);
         var root = CSharpSyntaxTree.ParseText(f.Content).GetCompilationUnitRoot();
         var bad = root.DescendantNodes().OfType<MethodDeclarationSyntax>()
             .Where(m => m.ParameterList.Parameters.Any(p => p.Default is not null
@@ -564,14 +566,36 @@ public static class FaithfulParts
         {
             var ps = m.ParameterList.Parameters;
             var firstOptional = ps.IndexOf(p => p.Default is not null);
-            string Sig(int count) =>
-                $"{m.AttributeLists.ToFullString().Trim()} {m.Modifiers.ToString()} {m.ReturnType} {m.Identifier}{m.TypeParameterList}(" +
-                string.Join(", ", ps.Take(count).Select(p => p.WithDefault(null).WithoutTrivia().ToString())) +
-                $"){m.ConstraintClauses.ToString()} => throw new NotImplementedException();";
+            var isVoid = m.ReturnType is PredefinedTypeSyntax { Keyword.RawKind: (int)SyntaxKind.VoidKeyword };
+            string Params(int count) => string.Join(", ", ps.Take(count).Select(p => p.WithDefault(null).WithoutTrivia().ToString()));
+            string Head(int count, bool attributes) =>
+                $"{(attributes ? m.AttributeLists.ToFullString().Trim() : "")} {m.Modifiers.ToString().Replace("partial ", "")} {m.ReturnType} {m.Identifier}{m.TypeParameterList}({Params(count)}){m.ConstraintClauses.ToString()}";
+            static string Pass(ParameterSyntax p) =>
+                (p.Modifiers.FirstOrDefault(x => x.IsKind(SyntaxKind.RefKeyword) || x.IsKind(SyntaxKind.OutKeyword) || x.IsKind(SyntaxKind.InKeyword)) is { RawKind: not 0 } k
+                    ? k.Text + " " : "") + p.Identifier.Text;
+            static string Local(ParameterSyntax p)
+            {
+                var value = p.Default?.Value;
+                var init = p.Modifiers.Any(x => x.IsKind(SyntaxKind.ParamsKeyword)) ? "[]"
+                    : value is null or RefExpressionSyntax || value.IsKind(SyntaxKind.DefaultLiteralExpression) ? "default!"
+                    : value.ToString();
+                return $"{p.Type} {p.Identifier.Text} = {init};";
+            }
+            // A stub only throws; real code keeps its body in the full method, and each shorter form declares the omitted
+            // arguments as locals with the source's defaults and calls the full method — the form the CS1741 hint asks for.
+            string Overload(int count) => isStub
+                ? $"{Head(count, true)} => throw new NotImplementedException();"
+                : $"{Head(count, false)}\n{{\n    {string.Join("\n    ", ps.Skip(count).Select(Local))}\n    " +
+                  $"{(isVoid ? "" : "return ")}{m.Identifier}({string.Join(", ", ps.Select(Pass))});\n}}";
             var members = new List<MemberDeclarationSyntax>();
-            foreach (var count in Enumerable.Range(firstOptional, ps.Count - firstOptional).Append(ps.Count).Distinct())
-                if (SyntaxFactory.ParseMemberDeclaration(Sig(count).Trim()) is { } member)
+            MemberDeclarationSyntax full = isStub
+                ? SyntaxFactory.ParseMemberDeclaration($"{Head(ps.Count, true)} => throw new NotImplementedException();")!
+                : m.WithParameterList(m.ParameterList.WithParameters(SyntaxFactory.SeparatedList(ps.Select(p => p.WithDefault(null)))));
+            if (full is null) continue;
+            foreach (var count in Enumerable.Range(firstOptional, ps.Count - firstOptional))
+                if (SyntaxFactory.ParseMemberDeclaration(Overload(count).Trim()) is { } member && !member.ContainsDiagnostics)
                     members.Add(member.WithLeadingTrivia(m.GetLeadingTrivia()).WithTrailingTrivia(SyntaxFactory.ElasticCarriageReturnLineFeed));
+            members.Add(full.WithLeadingTrivia(m.GetLeadingTrivia()).WithTrailingTrivia(SyntaxFactory.ElasticCarriageReturnLineFeed));
             replacements[m] = members;
         }
         CompilationUnitSyntax result = root;

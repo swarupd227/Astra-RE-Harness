@@ -77,7 +77,44 @@ public class Vb6ProjectSymbolsTests
         Assert.Contains("DoLookup(cLookup lo, int p1, string? funcKey, ref bool lbSpec)", c);
         Assert.DoesNotContain("lbSpec = default", c);
         Assert.Contains("public void Plain(int a, string b = \"\") { }", c);   // untouched
-        Assert.Equal(stub.Content, FaithfulParts.FixRefDefaultsInStubs(stub with { Path = "src/ScheduleMod.Part3.cs" }).Content);
+        var reserved = stub with { Path = "src/Vb6Runtime/Controls.cs" };   // reviewed runtime: never rewritten
+        Assert.Equal(reserved.Content, FaithfulParts.FixRefDefaultsInStubs(reserved).Content);
+    }
+
+    [Fact]
+    public void Own_code_with_a_default_on_a_ref_parameter_keeps_its_body_and_gets_forwarding_overloads()
+    {
+        var own = new FaithfulConversion.PackageFile("src/ScheduleMod.Part4.cs", "csharp", """
+            namespace Faithful.Vb6App;
+            public enum cFileMode { cFileInfoBrief = 1 }
+            public static partial class ScheduleMod
+            {
+                [System.Obsolete("x")]
+                public static bool Get_FX_Record(ref string[] pasRetArr, string psGradeStr, int plRecordNum,
+                    ref cFileMode cMode = default, ref short piStart = default, string psStatus = "A")
+                {
+                    pasRetArr = new string[3];
+                    return plRecordNum > 0;
+                }
+                static void Caller() { string[] a = []; var ok = Get_FX_Record(ref a, "9", 1); }
+            }
+            """, []);
+        var c = FaithfulParts.FixRefDefaultsInStubs(own).Content;
+        var tree = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(c);
+        Assert.Empty(tree.GetDiagnostics());
+        Assert.DoesNotContain("= default,", c);
+        Assert.Contains("public static bool Get_FX_Record(ref string[] pasRetArr, string psGradeStr, int plRecordNum,", c);
+        Assert.Contains("pasRetArr = new string[3];", c);                       // the body stays on the full method
+        Assert.Contains("cFileMode cMode = default!;", c);                      // shorter form: omitted ref args are locals
+        Assert.Contains("return Get_FX_Record(ref pasRetArr, psGradeStr, plRecordNum, ref cMode, ref piStart, psStatus);", c);
+        Assert.Contains("string psStatus = \"A\";", c);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(c, "Obsolete"));   // attributes stay on the full method only
+        // It compiles: every call form resolves.
+        var compilation = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create("t", [tree],
+            [Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+             Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(typeof(object).Assembly.Location)!, "System.Runtime.dll"))],
+            new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
+        Assert.Empty(compilation.GetDiagnostics().Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error));
     }
 
     [Fact]
