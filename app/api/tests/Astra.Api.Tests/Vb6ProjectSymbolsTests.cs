@@ -118,6 +118,50 @@ public class Vb6ProjectSymbolsTests
     }
 
     [Fact]
+    public void A_default_before_a_required_parameter_gets_the_same_forwarding_overloads()
+    {
+        var own = new FaithfulConversion.PackageFile("src/ScheduleMod.Part4.cs", "csharp", """
+            namespace Faithful.Vb6App;
+            public static partial class ScheduleMod
+            {
+                public static bool Get_FX_Record(ref string[,] pasRetArr, string psGradeStr = "", ref short piStart)
+                {
+                    piStart = 2;
+                    return psGradeStr.Length > 0;
+                }
+                static void Caller() { string[,] a = new string[1, 1]; var ok = Get_FX_Record(ref a); short s = 0; ok = Get_FX_Record(ref a, "9", ref s); }
+            }
+            """, []);
+        var c = FaithfulParts.FixRefDefaultsInStubs(own).Content;
+        var tree = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(c);
+        Assert.Contains("piStart = 2;", c);
+        Assert.Contains("string psGradeStr = \"\";", c);
+        var compilation = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create("t", [tree],
+            [Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+             Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(typeof(object).Assembly.Location)!, "System.Runtime.dll"))],
+            new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
+        Assert.Empty(compilation.GetDiagnostics().Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error));
+    }
+
+    [Fact]
+    public void A_char_literal_compared_with_a_string_becomes_a_string_literal()
+    {
+        var own = new FaithfulConversion.PackageFile("src/ScheduleMod.Part4.cs", "csharp", """
+            using Faithful.Vb6;
+            namespace Faithful.Vb6App;
+            public static partial class ScheduleMod
+            {
+                static bool B(string s) => Strings.Mid(s, 1, 1) == 'A' || s != '\'' || s[0] == 'C' || (char)s.Length == 'D';
+            }
+            """, []);
+        var c = FaithfulParts.CharLiteralComparisons(own).Content;
+        Assert.Contains("Strings.Mid(s, 1, 1) == \"A\"", c);
+        Assert.Contains("s != \"'\"", c);
+        Assert.Contains("s[0] == 'C'", c);            // a string index is a char: left alone
+        Assert.Contains("(char)s.Length == 'D'", c);
+    }
+
+    [Fact]
     public void An_enum_member_named_as_its_own_enum_gets_its_real_enum()
     {
         var own = new FaithfulConversion.PackageFile("src/ScheduleMod.Part5.cs", "csharp",

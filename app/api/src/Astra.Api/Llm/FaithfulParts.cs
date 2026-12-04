@@ -29,7 +29,7 @@ public static class FaithfulParts
     public static List<FaithfulConversion.PackageFile> Dedupe(IReadOnlyList<FaithfulConversion.PackageFile> files, string? ownClass = null)
     {
         files = UnifyOwnUsings(files.Select(f => FixRefDefaultsInStubs(FixMixedNamespaces(DropForbiddenStubTypes(f, ownClass)))).ToList(), ownClass);
-        files = UnqualifyTopLevelTypes(HoistSelfNamedConstants(files.Select(f => RewriteFunctionNameReturns(IndexedPropertyCalls(RewriteVb6Calls(f)))).ToList()));
+        files = UnqualifyTopLevelTypes(HoistSelfNamedConstants(files.Select(f => RewriteFunctionNameReturns(CharLiteralComparisons(IndexedPropertyCalls(RewriteVb6Calls(f))))).ToList()));
         files = QualifyBareEnumMembers(files.ToList(), ownClass);
         var seenMembers = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);   // type → member keys
         var typesWithAttributes = new HashSet<string>(StringComparer.Ordinal);
@@ -556,9 +556,17 @@ public static class FaithfulParts
             || !f.Content.Contains("ref ", StringComparison.Ordinal) && !f.Content.Contains("out ", StringComparison.Ordinal)) return f;
         var isStub = f.Path.StartsWith("src/Stubs/", StringComparison.OrdinalIgnoreCase);
         var root = CSharpSyntaxTree.ParseText(f.Content).GetCompilationUnitRoot();
+        // Also a default followed by a parameter without one (CS1737): the model dropped the default from a later
+        // `Optional ByRef`. In VB6 every parameter after an Optional one is optional, so the same overloads apply.
+        static bool DefaultBeforeRequired(SeparatedSyntaxList<ParameterSyntax> ps)
+        {
+            var first = ps.IndexOf(p => p.Default is not null);
+            return first >= 0 && ps.Skip(first).Any(p => p.Default is null && !p.Modifiers.Any(x => x.IsKind(SyntaxKind.ParamsKeyword)));
+        }
         var bad = root.DescendantNodes().OfType<MethodDeclarationSyntax>()
             .Where(m => m.ParameterList.Parameters.Any(p => p.Default is not null
-                         && p.Modifiers.Any(x => x.IsKind(SyntaxKind.RefKeyword) || x.IsKind(SyntaxKind.OutKeyword))))
+                         && p.Modifiers.Any(x => x.IsKind(SyntaxKind.RefKeyword) || x.IsKind(SyntaxKind.OutKeyword)))
+                        || DefaultBeforeRequired(m.ParameterList.Parameters))
             .ToList();
         if (bad.Count == 0) return f;
         var replacements = new Dictionary<MethodDeclarationSyntax, List<MemberDeclarationSyntax>>();
@@ -650,6 +658,41 @@ public static class FaithfulParts
         }
         return f with { Content = text };
     }
+
+    /// <summary>
+    /// VB6 has no char type: <c>Mid(s, i, 1) == 'A'</c> compares two strings, but the model sometimes writes the
+    /// literal as a C# char (CS0019 string == char). A char literal compared with anything that is not a string index
+    /// (<c>s[i]</c>) or a char cast becomes a one-character string literal.
+    /// </summary>
+    internal static FaithfulConversion.PackageFile CharLiteralComparisons(FaithfulConversion.PackageFile f)
+    {
+        if (!f.Path.StartsWith("src/", StringComparison.OrdinalIgnoreCase) || FaithfulConversion.IsReserved(f.Path)
+            || !f.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+            || !f.Content.Contains("using Faithful.Vb6;", StringComparison.Ordinal) || !f.Content.Contains('\'')) return f;
+        var root = CSharpSyntaxTree.ParseText(f.Content).GetCompilationUnitRoot();
+        if (root.ContainsDiagnostics) return f;
+        static bool CharTyped(ExpressionSyntax e) => e.Unparen() switch
+        {
+            ElementAccessExpressionSyntax => true,
+            LiteralExpressionSyntax l => l.IsKind(SyntaxKind.CharacterLiteralExpression),
+            CastExpressionSyntax c => c.Type is PredefinedTypeSyntax { Keyword.RawKind: (int)SyntaxKind.CharKeyword },
+            InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax ma } =>
+                ma.Expression is PredefinedTypeSyntax { Keyword.RawKind: (int)SyntaxKind.CharKeyword } || ma.Name.Identifier.Text is "ElementAt" or "First" or "Last",
+            _ => false,
+        };
+        var literals = root.DescendantNodes().OfType<BinaryExpressionSyntax>()
+            .Where(b => b.IsKind(SyntaxKind.EqualsExpression) || b.IsKind(SyntaxKind.NotEqualsExpression))
+            .SelectMany(b => new[] { (lit: b.Right, other: b.Left), (lit: b.Left, other: b.Right) })
+            .Where(x => x.lit.Unparen().IsKind(SyntaxKind.CharacterLiteralExpression) && !CharTyped(x.other))
+            .Select(x => (LiteralExpressionSyntax)x.lit.Unparen())
+            .ToList();
+        if (literals.Count == 0) return f;
+        var result = root.ReplaceNodes(literals, (old, _) => SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression,
+            SyntaxFactory.Literal(((char)old.Token.Value!).ToString())).WithTriviaFrom(old));
+        return f with { Content = result.ToFullString() };
+    }
+
+    private static ExpressionSyntax Unparen(this ExpressionSyntax e) { while (e is ParenthesizedExpressionSyntax p) e = p.Expression; return e; }
 
     private static readonly System.Text.RegularExpressions.Regex FileGetCall =
         new(@"(?<![\w.])(?:Microsoft\.VisualBasic\.)?FileSystem\.FileGet\(", System.Text.RegularExpressions.RegexOptions.Compiled);
