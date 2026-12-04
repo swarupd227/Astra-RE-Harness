@@ -445,6 +445,50 @@ public static class FaithfulConversion
         return sb.Length == 0 ? "" : "\n\n## Written by earlier parts (use these names; do not redeclare)\n" + sb;
     }
 
+    /// <summary>
+    /// A part sometimes writes a routine the plan gave to another part (it saw the call and "helpfully" converted the
+    /// callee). The dedupe keeps the first copy, so that stray copy — often with a wrong signature — would replace the
+    /// owner's own version and every repair of the owner would change nothing. Here a routine declared in a part's main
+    /// file that belongs to another part is removed, whenever that other part's main file declares it. Pure.
+    /// </summary>
+    public static List<PackageFile> DropMisplacedRoutines(List<PackageFile> files, IReadOnlyList<UnitPart> parts, string className)
+    {
+        if (parts.Count <= 1) return files;
+        var owner = new Dictionary<string, UnitPart>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in parts)
+            foreach (var r in p.RoutineNames) owner.TryAdd(r, p);
+        var mainIndex = parts.ToDictionary(p => p, p => files.FindIndex(f => string.Equals(f.Path, p.MainFile, StringComparison.OrdinalIgnoreCase)));
+        var declaredIn = new Dictionary<UnitPart, HashSet<string>>();
+        var roots = new Dictionary<UnitPart, Microsoft.CodeAnalysis.SyntaxNode>();
+        foreach (var p in parts)
+        {
+            if (mainIndex[p] < 0) continue;
+            var root = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(files[mainIndex[p]].Content).GetRoot();
+            roots[p] = root;
+            declaredIn[p] = root.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax>()
+                .Where(t => t.Identifier.Text == className).SelectMany(t => t.Members).Select(FaithfulParts.RoutineName)
+                .Where(n => n.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+        var result = files.ToList();
+        foreach (var (p, root) in roots)
+        {
+            var stray = root.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax>()
+                .Where(t => t.Identifier.Text == className)
+                .SelectMany(t => t.Members.Where(m => m is Microsoft.CodeAnalysis.CSharp.Syntax.BaseMethodDeclarationSyntax))
+                .Where(m =>
+                {
+                    var n = FaithfulParts.RoutineName(m);
+                    return n.Length > 0 && owner.TryGetValue(n, out var o) && o != p
+                        && declaredIn.TryGetValue(o, out var theirs) && theirs.Contains(n);
+                })
+                .ToList();
+            if (stray.Count == 0) continue;
+            var cleaned = Microsoft.CodeAnalysis.SyntaxNodeExtensions.RemoveNodes(root, stray, Microsoft.CodeAnalysis.SyntaxRemoveOptions.KeepNoTrivia)!;
+            result[mainIndex[p]] = result[mainIndex[p]] with { Content = cleaned.ToFullString() };
+        }
+        return result;
+    }
+
     /// <summary>Adds a part's files to the package: a path already written keeps its first content (a later part may
     /// only add files), and its claim citations are merged.</summary>
     public static List<PackageFile> MergeParts(IEnumerable<IReadOnlyList<PackageFile>> parts)

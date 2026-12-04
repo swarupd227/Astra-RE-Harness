@@ -332,6 +332,32 @@ public class FaithfulConversionTests
     }
 
     [Fact]
+    public void A_routine_written_by_a_part_that_does_not_own_it_is_dropped_when_its_owner_declares_it()
+    {
+        FaithfulConversion.UnitPart Part(int n, string main, params string[] routines) =>
+            new(n, 3, "", "", "[]", routines, main);
+        var parts = new[] { Part(1, "src/modBig.cs", "A"), Part(2, "src/modBig.Part2.cs", "B"), Part(3, "src/modBig.Part3.cs", "C") };
+        var files = new List<FaithfulConversion.PackageFile>
+        {
+            new("src/modBig.cs", "csharp", "public static partial class modBig { public static void A() { } }", []),
+            // Part 2 also wrote C (owned by part 3, which declares it) and D (owned by nobody): only C goes.
+            new("src/modBig.Part2.cs", "csharp", "public static partial class modBig { public static void B() { C(null); } public static void C(string[,] x) { } public static void D() { } }", []),
+            new("src/modBig.Part3.cs", "csharp", "public static partial class modBig { public static void C(string[] x) { } }", []),
+        };
+        var r = FaithfulConversion.DropMisplacedRoutines(files, parts, "modBig");
+        Assert.DoesNotContain("void C(", r[1].Content);
+        Assert.Contains("void B()", r[1].Content);
+        Assert.Contains("void D()", r[1].Content);
+        Assert.Contains("void C(string[] x)", r[2].Content);
+        Assert.Equal(files[0].Content, r[0].Content);
+
+        // When the owner's file lacks it, the only copy is kept (the provider then asks the owner to write it).
+        var ownerLacks = files.ToList();
+        ownerLacks[2] = ownerLacks[2] with { Content = "public static partial class modBig { }" };
+        Assert.Contains("void C(string[,] x)", FaithfulConversion.DropMisplacedRoutines(ownerLacks, parts, "modBig")[1].Content);
+    }
+
+    [Fact]
     public void The_unit_key_changes_with_the_source_the_signed_specs_or_the_target()
     {
         var unit = Vb6Unit("Modules/modA.bas", ("A", 3, 10));

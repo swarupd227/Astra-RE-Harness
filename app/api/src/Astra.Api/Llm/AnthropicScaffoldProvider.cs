@@ -702,11 +702,21 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
                   (part.Number == 1 ? "(declarations)" : $"({part.RoutineNames.Count} routines: {string.Join(", ", part.RoutineNames.Take(4))}{(part.RoutineNames.Count > 4 ? ", …" : "")})"));
 
             // A repair round only asks the model again for the parts whose files the gates complained about.
+            FaithfulConversion.RoutineRepair? missingRepair = null;
             if (FaithfulConversion.KeepUntouchedPart(request.RepairHint, request.PreviousPackageFilesJson, part, unit.ClassName) is { } untouched)
             {
-                yield return Stage("streaming", 2, $"Part {part.Number} of {parts.Count} had no errors; keeping its {untouched.Count} file(s)");
-                written.Add(untouched);
-                continue;
+                // A part with no errors is kept — unless it lacks routines the plan gives it (another part's stray copy was
+                // compiled instead, so the errors showed up there): then only those routines are written and spliced in.
+                var lacking = FaithfulConversion.SupportsParts(request.SourceSchema) && part.RoutineNames.Count > 0
+                    ? FaithfulParts.MissingRoutines(untouched, unit.ClassName, part.RoutineNames) : [];
+                var mainFile = untouched.FirstOrDefault(f => string.Equals(f.Path, part.MainFile, StringComparison.OrdinalIgnoreCase));
+                if (lacking.Count == 0 || mainFile is null)
+                {
+                    yield return Stage("streaming", 2, $"Part {part.Number} of {parts.Count} had no errors; keeping its {untouched.Count} file(s)");
+                    written.Add(untouched);
+                    continue;
+                }
+                missingRepair = new FaithfulConversion.RoutineRepair(lacking, "", mainFile);
             }
 
             var rendered =_prompts.Render(loaded, FaithfulConversion.PromptVariablesFor(request, unit, exemplar, provenance, mappingTable, part));
@@ -715,9 +725,9 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
                 userPrompt += FaithfulConversion.EarlierPartsSection(FaithfulParts.Dedupe(FaithfulConversion.MergeParts(written), unit.ClassName), parts[0].MainFile);
             // When every error of this part sits in a few routines, only those are rewritten and spliced back in, so a
             // large part that compiled is not regenerated (and re-broken) to fix one routine.
-            var routineRepair = FaithfulConversion.SupportsParts(request.SourceSchema)
+            var routineRepair = missingRepair ?? (FaithfulConversion.SupportsParts(request.SourceSchema)
                 ? FaithfulConversion.RoutinesToRepair(request.RepairHint, request.PreviousPackageFilesJson, part, unit.ClassName)
-                : null;
+                : null);
             if (routineRepair is { Names.Count: 0 } stubOnly)
             {
                 // Every error of this part is in its stub files: only those are rewritten; the part's code (shown for
@@ -731,12 +741,18 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
             }
             else if (routineRepair is not null)
             {
-                yield return Stage("streaming", 2, $"Part {part.Number} of {parts.Count}: repairing only {string.Join(", ", routineRepair.Names)}");
+                var names = string.Join(", ", routineRepair.Names.Select(n => $"`{n}`"));
+                yield return Stage("streaming", 2, routineRepair.CurrentCode.Length == 0
+                    ? $"Part {part.Number} of {parts.Count}: writing only {string.Join(", ", routineRepair.Names)} (missing from its file)"
+                    : $"Part {part.Number} of {parts.Count}: repairing only {string.Join(", ", routineRepair.Names)}");
                 userPrompt += "\n\n## Previous attempt — fix these before anything else\n\n" + request.RepairHint!.Trim() +
-                              "\n\n## Repair only these routines\n\nEvery error of this part is inside " +
-                              string.Join(", ", routineRepair.Names.Select(n => $"`{n}`")) + ". The rest of " + part.MainFile +
-                              " compiled and is kept exactly as it is. Here is their current C#:\n\n```csharp\n" + routineRepair.CurrentCode +
-                              "\n```\n" +
+                              (routineRepair.CurrentCode.Length == 0
+                                  ? "\n\n## Write only these routines\n\n" + part.MainFile + " compiled, but it does not declare " + names +
+                                    ", which this part owns (a copy written elsewhere was compiled instead). Convert them from the " +
+                                    "original source above, line for line, with the source's parameter types and array ranks.\n"
+                                  : "\n\n## Repair only these routines\n\nEvery error of this part is inside " + names + ". The rest of " +
+                                    part.MainFile + " compiled and is kept exactly as it is. Here is their current C#:\n\n```csharp\n" +
+                                    routineRepair.CurrentCode + "\n```\n") +
                               string.Concat((routineRepair.Stubs ?? []).Select(s => $"\nThe stub file `{s.Path}` also has errors; return it whole, corrected:\n\n```csharp\n{s.Content.TrimEnd()}\n```\n")) +
                               "\nReturn " + part.MainFile + " declaring the same partial class with ONLY these routines, corrected " +
                               "(overloads are allowed; keep every [SourceRoutine] and [SpecClaim]), plus any NEW stub files they need. " +
@@ -863,7 +879,7 @@ public sealed class AnthropicScaffoldProvider : IScaffoldProvider
         // Parts of one unit (and stubs several parts wrote) compile as one: a member or class attribute written twice is kept once.
         // Names the code uses that nothing declares but the symbol table (or the module's own declarations) knows get a
         // declaration — before the dedupe, so a stub class extended here becomes one partial type with the model's.
-        var allParts = FaithfulConversion.MergeParts(written);
+        var allParts = FaithfulConversion.DropMisplacedRoutines(FaithfulConversion.MergeParts(written), parts, unit.ClassName);
         if (FaithfulConversion.SupportsParts(request.SourceSchema))
             allParts = Vb6MissingDeclarations.Fill(allParts, request.ProjectSymbols, request.OriginalSourceText, unit.ClassName,
                 isModule: unit.UnitPath.EndsWith(".bas", StringComparison.OrdinalIgnoreCase));
