@@ -391,6 +391,21 @@ public class Vb6ProjectSymbolsTests
         """;
 
     [Fact]
+    public void An_error_on_a_call_to_an_own_routine_repairs_the_callee_too()
+    {
+        var previous = System.Text.Json.JsonSerializer.Serialize(new object[] { new { path = "src/ScheduleMod.Part2.cs", content = Part2 } });
+        var part = new FaithfulConversion.UnitPart(2, 4, "", "", "[]", ["Caller", "GetPrinters", "Other"], "src/ScheduleMod.Part2.cs");
+        var line = Part2.Split('\n').ToList().FindIndex(l => l.Contains("GetPrinters(ref liCount)")) + 1;
+        var plan = FaithfulConversion.RoutinesToRepair(
+            $"- `src/ScheduleMod.Part2.cs:{line}` CS1503: Argument 1: cannot convert from 'ref string[]' to 'ref string[*,*]'", previous, part, "ScheduleMod");
+        Assert.NotNull(plan);
+        Assert.Equal(["Caller", "GetPrinters"], plan!.Names);
+        Assert.DoesNotContain("Other", plan.CurrentCode);
+        Assert.NotNull(Astra.Api.Validation.GateFailureDigest.CompileFix("CS1503",
+            "Argument 1: cannot convert from 'ref string[]' to 'ref string[*,*]'"));
+    }
+
+    [Fact]
     public void A_repair_whose_errors_sit_in_one_routine_rewrites_only_that_routine()
     {
         var previous = System.Text.Json.JsonSerializer.Serialize(new object[] { new { path = "src/ScheduleMod.Part2.cs", content = Part2 } });

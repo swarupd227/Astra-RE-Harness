@@ -650,6 +650,16 @@ public static class FaithfulConversion
             });
             if (m is null) return null;                 // an error outside any routine: regenerate the part
             if (!hit.Contains(m)) hit.Add(m);
+            // An error on a call to one of this file's own routines (an argument that does not fit its parameter) may be
+            // the callee's fault — its signature drifted from the source (ref string[,] for a 1-D VB6 array) while the
+            // caller is right: the callee is repaired with it, so the model can fix whichever side the source contradicts.
+            var calls = m.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax>()
+                .Where(i => { var s = text.Lines.GetLinePositionSpan(i.Span); return line - 1 >= s.Start.Line && line - 1 <= s.End.Line; })
+                .Select(i => i.Expression is Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax id ? id.Identifier.Text : null)
+                .Where(n => n is not null);
+            foreach (var callee in calls)
+                foreach (var c in members.Where(x => FaithfulParts.RoutineName(x) == callee))
+                    if (!hit.Contains(c)) hit.Add(c);
         }
         var names = hit.Select(FaithfulParts.RoutineName).Where(n => n.Length > 0).Distinct(StringComparer.Ordinal).ToList();
         if (names.Count == 0 || names.Count > maxRoutines) return null;

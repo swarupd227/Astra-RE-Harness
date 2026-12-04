@@ -301,6 +301,10 @@ public sealed record GateFailureDigest(
                     "A struct cannot be passed as `ref ValueType`/`ref Array`: use the runtime's typed helper where there " +
                     "is one (VB6 record files: `Vb.FileGet(n, ref rec, r)`), otherwise copy it into a `ValueType` local, " +
                     "pass that, and copy it back.",
+        "CS1503" when System.Text.RegularExpressions.Regex.IsMatch(message, @"\[\]'.*\[[*,]+\]'|\[[*,]+\]'.*\[\]'") =>
+                    "An array argument and its parameter differ in rank. The VB6 source decides: its ReDim (and how the " +
+                    "array is indexed) gives the dimensions. Fix the side that contradicts the source — often the callee's " +
+                    "parameter type — and do not add a converting overload or copy loop.",
         "CS1737" => "Every optional parameter must come after all required ones. Do not reorder the source's parameters: " +
                     "make the earlier optional ones required too, and add an overload per shorter call form the callers use.",
         "CS1739" when message.Contains("'FileOpen'", StringComparison.Ordinal) =>
