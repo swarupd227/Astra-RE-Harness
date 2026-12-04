@@ -28,7 +28,7 @@ public static class FaithfulParts
     /// <param name="ownClass">The unit's own class: a stub file never declares it (another part writes the real members).</param>
     public static List<FaithfulConversion.PackageFile> Dedupe(IReadOnlyList<FaithfulConversion.PackageFile> files, string? ownClass = null)
     {
-        files = UnifyOwnUsings(files.Select(f => FixMixedNamespaces(DropForbiddenStubTypes(f, ownClass))).ToList(), ownClass);
+        files = UnifyOwnUsings(files.Select(f => FixRefDefaultsInStubs(FixMixedNamespaces(DropForbiddenStubTypes(f, ownClass)))).ToList(), ownClass);
         files = UnqualifyTopLevelTypes(HoistSelfNamedConstants(files.Select(f => RewriteFunctionNameReturns(IndexedPropertyCalls(RewriteVb6Calls(f)))).ToList()));
         files = QualifyBareEnumMembers(files.ToList(), ownClass);
         var seenMembers = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);   // type → member keys
@@ -541,6 +541,47 @@ public static class FaithfulParts
         if (!scoped.Success || !BlockNamespace.IsMatch(f.Content)) return f;
         var content = f.Content.Remove(scoped.Index, scoped.Length).Insert(scoped.Index, $"namespace {scoped.Groups[1].Value}\n{{");
         return f with { Content = content.TrimEnd() + "\n}\n" };
+    }
+
+    /// <summary>
+    /// C# allows no default on a ref/out parameter (CS1741, a declaration error that stops the whole build), and the
+    /// model keeps writing one in stubs for VB6 <c>Optional ByRef</c>. A stub only throws, so it is rewritten
+    /// deterministically: the full signature with no defaults, plus one overload per shorter call form (each taking the
+    /// leading parameters up to an optional one), every one throwing like the stub did. Only files under src/Stubs/.
+    /// </summary>
+    internal static FaithfulConversion.PackageFile FixRefDefaultsInStubs(FaithfulConversion.PackageFile f)
+    {
+        if (!f.Path.StartsWith("src/Stubs/", StringComparison.OrdinalIgnoreCase) || !f.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+            || !f.Content.Contains("ref ", StringComparison.Ordinal) && !f.Content.Contains("out ", StringComparison.Ordinal)) return f;
+        var root = CSharpSyntaxTree.ParseText(f.Content).GetCompilationUnitRoot();
+        var bad = root.DescendantNodes().OfType<MethodDeclarationSyntax>()
+            .Where(m => m.ParameterList.Parameters.Any(p => p.Default is not null
+                         && p.Modifiers.Any(x => x.IsKind(SyntaxKind.RefKeyword) || x.IsKind(SyntaxKind.OutKeyword))))
+            .ToList();
+        if (bad.Count == 0) return f;
+        var replacements = new Dictionary<MethodDeclarationSyntax, List<MemberDeclarationSyntax>>();
+        foreach (var m in bad)
+        {
+            var ps = m.ParameterList.Parameters;
+            var firstOptional = ps.IndexOf(p => p.Default is not null);
+            string Sig(int count) =>
+                $"{m.AttributeLists.ToFullString().Trim()} {m.Modifiers.ToString()} {m.ReturnType} {m.Identifier}{m.TypeParameterList}(" +
+                string.Join(", ", ps.Take(count).Select(p => p.WithDefault(null).WithoutTrivia().ToString())) +
+                $"){m.ConstraintClauses.ToString()} => throw new NotImplementedException();";
+            var members = new List<MemberDeclarationSyntax>();
+            foreach (var count in Enumerable.Range(firstOptional, ps.Count - firstOptional).Append(ps.Count).Distinct())
+                if (SyntaxFactory.ParseMemberDeclaration(Sig(count).Trim()) is { } member)
+                    members.Add(member.WithLeadingTrivia(m.GetLeadingTrivia()).WithTrailingTrivia(SyntaxFactory.ElasticCarriageReturnLineFeed));
+            replacements[m] = members;
+        }
+        CompilationUnitSyntax result = root;
+        foreach (var (m, members) in replacements)
+        {
+            var current = result.DescendantNodes().OfType<MethodDeclarationSyntax>()
+                .First(x => x.Identifier.Text == m.Identifier.Text && x.ParameterList.ToString() == m.ParameterList.ToString());
+            result = result.ReplaceNode(current, members);
+        }
+        return f with { Content = result.ToFullString() };
     }
 
     private static readonly System.Text.RegularExpressions.Regex OverflowingIntCast = new(

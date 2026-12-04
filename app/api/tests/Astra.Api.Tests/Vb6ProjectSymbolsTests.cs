@@ -56,6 +56,31 @@ public class Vb6ProjectSymbolsTests
     }
 
     [Fact]
+    public void A_stub_with_a_default_on_a_ref_parameter_becomes_overloads_that_compile()
+    {
+        var stub = new FaithfulConversion.PackageFile("src/Stubs/Units/cLookup.Part3.cs", "csharp", """
+            namespace Faithful.Vb6App;
+            public partial class cLookup
+            {
+                public object DoLookup(cLookup lo, int p1, string? funcKey = null, ref bool lbSpec = default, object? p11 = null)
+                {
+                    throw new NotImplementedException();
+                }
+                public void Plain(int a, string b = "") { }
+            }
+            """, []);
+        var c = FaithfulParts.FixRefDefaultsInStubs(stub).Content;
+        var tree = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(c);
+        Assert.Empty(tree.GetDiagnostics());
+        Assert.Contains("DoLookup(cLookup lo, int p1, string? funcKey, ref bool lbSpec, object? p11)", c);
+        Assert.Contains("DoLookup(cLookup lo, int p1)", c);
+        Assert.Contains("DoLookup(cLookup lo, int p1, string? funcKey, ref bool lbSpec)", c);
+        Assert.DoesNotContain("lbSpec = default", c);
+        Assert.Contains("public void Plain(int a, string b = \"\") { }", c);   // untouched
+        Assert.Equal(stub.Content, FaithfulParts.FixRefDefaultsInStubs(stub with { Path = "src/ScheduleMod.Part3.cs" }).Content);
+    }
+
+    [Fact]
     public void An_enum_member_named_as_its_own_enum_gets_its_real_enum()
     {
         var own = new FaithfulConversion.PackageFile("src/ScheduleMod.Part5.cs", "csharp",
