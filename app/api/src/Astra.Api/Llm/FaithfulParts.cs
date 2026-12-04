@@ -29,7 +29,7 @@ public static class FaithfulParts
     public static List<FaithfulConversion.PackageFile> Dedupe(IReadOnlyList<FaithfulConversion.PackageFile> files, string? ownClass = null)
     {
         files = UnifyOwnUsings(files.Select(f => FixMixedNamespaces(DropForbiddenStubTypes(f, ownClass))).ToList(), ownClass);
-        files = UnqualifyTopLevelTypes(HoistSelfNamedConstants(files.Select(f => RewriteFunctionNameReturns(RewriteVb6Calls(f))).ToList()));
+        files = UnqualifyTopLevelTypes(HoistSelfNamedConstants(files.Select(f => RewriteFunctionNameReturns(IndexedPropertyCalls(RewriteVb6Calls(f)))).ToList()));
         files = QualifyBareEnumMembers(files.ToList(), ownClass);
         var seenMembers = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);   // type → member keys
         var typesWithAttributes = new HashSet<string>(StringComparer.Ordinal);
@@ -505,13 +505,20 @@ public static class FaithfulParts
             if (root is null || root.ContainsDiagnostics || !IsOwnFile(files[i], ownClass, root)) continue;
             var targets = root.DescendantNodes().OfType<IdentifierNameSyntax>()
                 .Where(id => enumOf.TryGetValue(id.Identifier.Text, out var e) && e.Count == 1 && !otherwise.Contains(id.Identifier.Text))
-                .Where(id => !(id.Parent is MemberAccessExpressionSyntax ma && ma.Name == id) && id.Parent is not QualifiedNameSyntax
+                .Where(id => !(id.Parent is MemberAccessExpressionSyntax ma && (ma.Name == id || ma.Expression == id)) && id.Parent is not QualifiedNameSyntax
                              && id.Parent is not NameColonSyntax && id.Parent is not NameEqualsSyntax)
                 .OrderByDescending(id => id.SpanStart).ToList();
-            if (targets.Count == 0) continue;
+            // The model's other slip: the member named as its own enum (cErrorCritical.cErrorCritical).
+            var selfNamed = root.DescendantNodes().OfType<MemberAccessExpressionSyntax>()
+                .Where(ma => ma.Expression is IdentifierNameSyntax x && x.Identifier.Text == ma.Name.Identifier.Text
+                             && enumOf.TryGetValue(x.Identifier.Text, out var e) && e.Count == 1 && !otherwise.Contains(x.Identifier.Text))
+                .Select(ma => (Span: ma.Span, Text: $"{enumOf[ma.Name.Identifier.Text].Single()}.{ma.Name.Identifier.Text}"));
+            var edits = targets.Select(id => (Span: id.Span, Text: $"{enumOf[id.Identifier.Text].Single()}.{id.Identifier.Text}"))
+                .Concat(selfNamed).OrderByDescending(e => e.Span.Start).ToList();
+            if (edits.Count == 0) continue;
             var text = files[i].Content;
-            foreach (var id in targets)
-                text = text.Remove(id.SpanStart, id.Span.Length).Insert(id.SpanStart, $"{enumOf[id.Identifier.Text].Single()}.{id.Identifier.Text}");
+            foreach (var (span, replacement) in edits)
+                text = text.Remove(span.Start, span.Length).Insert(span.Start, replacement);
             result[i] = result[i] with { Content = text };
         }
         return result;
@@ -536,6 +543,49 @@ public static class FaithfulParts
         return f with { Content = content.TrimEnd() + "\n}\n" };
     }
 
+    private static readonly System.Text.RegularExpressions.Regex OverflowingIntCast = new(
+        @"(?<!unchecked\()\(int\)\s*(?<lit>0[xX][0-9A-Fa-f]{8}|\d{10})(?![\w.])", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static readonly System.Text.RegularExpressions.Regex FromWin32 = new(
+        @"(?:System\.Drawing\.)?ColorTranslator\.FromWin32\(", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static readonly System.Text.RegularExpressions.Regex FileOpenLine = new(
+        @"^.*\bFileOpen\(.*$", System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>The runtime's VB6 indexed properties: C# indexers, which VB6 code calls with parentheses.</summary>
+    private static readonly HashSet<string> RuntimeIndexedProperties = new(StringComparer.Ordinal)
+    {
+        "ColAlignment", "ColWidth", "ItemData", "List", "RowHeight", "Selected", "TextMatrix",
+    };
+
+    /// <summary>
+    /// <c>grid.RowHeight(r)</c> → <c>grid.RowHeight[r]</c>: VB6 reads an indexed property with parentheses, the runtime
+    /// exposes it as an indexer (CS1955). Only member calls named like a runtime indexed property, with plain arguments.
+    /// </summary>
+    internal static FaithfulConversion.PackageFile IndexedPropertyCalls(FaithfulConversion.PackageFile f)
+    {
+        if (!f.Path.StartsWith("src/", StringComparison.OrdinalIgnoreCase) || FaithfulConversion.IsReserved(f.Path)
+            || !f.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+            || !f.Content.Contains("using Faithful.Vb6;", StringComparison.Ordinal)) return f;
+        var root = CSharpSyntaxTree.ParseText(f.Content).GetCompilationUnitRoot();
+        if (root.ContainsDiagnostics) return f;
+        var declared = root.DescendantNodes().OfType<MethodDeclarationSyntax>().Select(m => m.Identifier.Text).ToHashSet(StringComparer.Ordinal);
+        var calls = root.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Where(i => i.Expression is MemberAccessExpressionSyntax ma && RuntimeIndexedProperties.Contains(ma.Name.Identifier.Text)
+                        && !declared.Contains(ma.Name.Identifier.Text) && i.ArgumentList.Arguments.Count > 0
+                        && i.ArgumentList.Arguments.All(a => a.NameColon is null && a.RefKindKeyword.IsKind(SyntaxKind.None)))
+            .OrderByDescending(i => i.SpanStart).ToList();
+        if (calls.Count == 0) return f;
+        var text = f.Content;
+        foreach (var i in calls)   // innermost/last first, so earlier spans stay valid
+        {
+            var close = i.ArgumentList.CloseParenToken.SpanStart;
+            var open = i.ArgumentList.OpenParenToken.SpanStart;
+            text = text.Remove(close, 1).Insert(close, "]").Remove(open, 1).Insert(open, "[");
+        }
+        return f with { Content = text };
+    }
+
     private static readonly System.Text.RegularExpressions.Regex FileGetCall =
         new(@"(?<![\w.])(?:Microsoft\.VisualBasic\.)?FileSystem\.FileGet\(", System.Text.RegularExpressions.RegexOptions.Compiled);
 
@@ -550,6 +600,19 @@ public static class FaithfulParts
             || !f.Content.Contains("using Faithful.Vb6;", StringComparison.Ordinal)) return f;
         // VbMousePointer holds int constants (MousePointer is an int everywhere in the runtime): a cast to it is a cast to int.
         var rewritten = FileGetCall.Replace(f.Content, "Vb.FileGet(").Replace("(VbMousePointer)", "(int)", StringComparison.Ordinal);
+        // A VB6 Long is 32-bit: &H8000000F (a system colour) IS a negative int, which C# only accepts unchecked (CS0221).
+        rewritten = OverflowingIntCast.Replace(rewritten, m =>
+        {
+            var lit = m.Groups["lit"].Value;
+            var big = lit.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+                ? ulong.TryParse(lit[2..], System.Globalization.NumberStyles.HexNumber, null, out var h) && h is > int.MaxValue and <= uint.MaxValue
+                : ulong.TryParse(lit, out var d) && d is > int.MaxValue and <= uint.MaxValue;
+            return big ? $"unchecked((int){lit})" : m.Value;
+        });
+        // Runtime colours are VB6 OLE_COLOR ints, never System.Drawing.Color: FromWin32(x) of an int colour is x itself.
+        rewritten = FromWin32.Replace(rewritten, "(");
+        // FileSystem.FileOpen names its parameters Share/Access, not the enum names (CS1739).
+        rewritten = FileOpenLine.Replace(rewritten, m => m.Value.Replace("OpenShare:", "Share:").Replace("OpenAccess:", "Access:"));
         return ReferenceEquals(rewritten, f.Content) || rewritten == f.Content ? f : f with { Content = rewritten };
     }
 

@@ -26,6 +26,47 @@ public class Vb6ProjectSymbolsTests
     }
 
     [Fact]
+    public void VB6_literals_colours_FileOpen_names_and_indexed_property_calls_are_rewritten()
+    {
+        var own = new FaithfulConversion.PackageFile("src/ScheduleMod.Part5.cs", "csharp", """
+            using Faithful.Vb6;
+            namespace Faithful.Vb6App;
+            public static partial class ScheduleMod
+            {
+                static void R(VbFlexGrid g, int n)
+                {
+                    g.GridColor = (int)0x8000000F;
+                    g.GridColorFixed = (int)2147483664;
+                    var small = (int)0x0000FFFF;
+                    g.BackColorSel = System.Drawing.ColorTranslator.FromWin32((int)0xD7D7D7);
+                    Microsoft.VisualBasic.FileSystem.FileOpen(n, "f", Microsoft.VisualBasic.OpenMode.Input, OpenShare: Microsoft.VisualBasic.OpenShare.Shared);
+                    var h = g.RowHeight(g.RowPos(g.BottomRow)) + g.TextMatrix(1, g.ColWidth(2));
+                }
+            }
+            """, []);
+        var c = FaithfulParts.Dedupe([own], "ScheduleMod")[0].Content;
+        Assert.Contains("g.GridColor = unchecked((int)0x8000000F);", c);
+        Assert.Contains("g.GridColorFixed = unchecked((int)2147483664);", c);
+        Assert.Contains("var small = (int)0x0000FFFF;", c);
+        Assert.Contains("g.BackColorSel = ((int)0xD7D7D7);", c);
+        Assert.Contains("Share: Microsoft.VisualBasic.OpenShare.Shared", c);
+        Assert.DoesNotContain("OpenShare:", c);
+        Assert.Contains("g.RowHeight[g.RowPos(g.BottomRow)] + g.TextMatrix[1, g.ColWidth[2]]", c);
+        Assert.Empty(Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(c).GetDiagnostics());
+    }
+
+    [Fact]
+    public void An_enum_member_named_as_its_own_enum_gets_its_real_enum()
+    {
+        var own = new FaithfulConversion.PackageFile("src/ScheduleMod.Part5.cs", "csharp",
+            "namespace Faithful.Vb6App;\npublic static partial class ScheduleMod { static void B(cShowError e) { e.ShowMessage((int)cErrorCritical.cErrorCritical); } }\n", []);
+        var stub = new FaithfulConversion.PackageFile("src/Stubs/Units/cShowError.cs", "csharp",
+            "namespace Faithful.Vb6App;\npublic enum cErrorType { cErrorCritical = 1 }\npublic class cShowError { public void ShowMessage(int t) { } }\n", []);
+        var files = FaithfulParts.QualifyBareEnumMembers([own, stub], "ScheduleMod");
+        Assert.Contains("e.ShowMessage((int)cErrorType.cErrorCritical)", files[0].Content);
+    }
+
+    [Fact]
     public void A_bare_enum_member_is_qualified_with_its_only_enum()
     {
         var own = new FaithfulConversion.PackageFile("src/ScheduleMod.Part3.cs", "csharp",

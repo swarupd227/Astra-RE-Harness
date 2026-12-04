@@ -99,6 +99,11 @@ public class VbActiveXControl : VbControl
     public VbToolbarButtons Buttons { get; } = new();
     public object? ImageList { get; set; }
     public bool AllowCustomize { get; set; } = true;
+
+    // VSPrinter / printer-dialog ActiveX: the selected device (printer name) and the installed devices.
+    public string Device { get; set; } = "";
+    public List<string> Devices { get; } = [];
+    public int DeviceCount => Devices.Count;
 }
 
 /// <summary>One button of a VB6 Toolbar (<c>MSComctlLib.Button</c>).</summary>
