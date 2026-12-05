@@ -203,6 +203,14 @@ public class AssemblyReconcileTests
         Assert.Empty(compilation.GetDiagnostics().Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error));
     }
 
+    [Theory]
+    [InlineData("Passed!  - Failed:     0, Passed:    50, Skipped:     2, Total:    52, Duration: 1 s - X.dll (net10.0)", 52, 0, 2)]
+    [InlineData("Test Run Successful.\nTotal tests: 101\n     Passed: 86\n    Skipped: 15\n Total time: 0.89 Seconds\n", 101, 0, 15)]
+    [InlineData("Test Run Failed.\r\nTotal tests: 10\r\n     Passed: 7\r\n     Failed: 3\r\n Total time: 1 Seconds\r\n", 10, 3, 0)]
+    [InlineData("no summary here", 0, 0, 0)]
+    public void Test_counts_are_read_from_either_dotnet_test_summary(string log, int total, int failed, int skipped) =>
+        Assert.Equal((total, failed, skipped), AssemblyService.DotnetTestCounts(log));
+
     [Fact]
     public void Stub_overloads_with_different_parameter_types_are_both_kept()
     {

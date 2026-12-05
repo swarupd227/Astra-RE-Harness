@@ -302,25 +302,17 @@ public sealed class AnthropicAssemblyReconciler : IAssemblyReconciler
             ["messages"] = new[] { new Dictionary<string, object?> { ["role"] = "user", ["content"] = rendered.User } },
         };
 
+        // Streamed, like every long answer: a file with many errors can take longer than one plain request survives.
         var sw = Stopwatch.StartNew();
-        string responseBody;
-        try
-        {
-            var http = _httpFactory.CreateClient("anthropic-scaffold-generate");
-            var response = await AnthropicHttp.SendWithRetryAsync(
-                http, () => AnthropicHttp.BuildMessagesRequest(_anthropic, JsonSerializer.Serialize(body)),
-                _limiter, cacheKey: $"assembly-reconcile:{prompt.Version}", _log, ct, maxAttempts: 3);
-            responseBody = response.Body;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-        {
-            _log.LogWarning(ex, "Reconcile call failed for {Path}", r.Path);
-            return new ReconcileAnswer([], null, ex.Message);
-        }
+        var result = await AnthropicStream.ToolCallAsync(AnthropicStream.LongClient(_httpFactory), _anthropic, _limiter, body,
+            $"assembly-reconcile:{prompt.Version}", _log, ct);
         sw.Stop();
-
-        using var doc = JsonDocument.Parse(responseBody);
-        var usage = AnthropicHttp.ReadUsage(doc.RootElement);
+        if (result.Error is { } failed && result.Usage.OutputTokens == 0)
+        {
+            _log.LogWarning("Reconcile call failed for {Path}: {Error}", r.Path, failed);
+            return new ReconcileAnswer([], null, failed);
+        }
+        var usage = result.Usage;
         var modelUsed = usage.Model ?? _anthropic.Model;
         var call = new LlmCall
         {
@@ -339,9 +331,9 @@ public sealed class AnthropicAssemblyReconciler : IAssemblyReconciler
             Status = "success",
             CalledAt = DateTimeOffset.UtcNow,
         };
-        var stop = doc.RootElement.TryGetProperty("stop_reason", out var sr) ? sr.GetString() : null;
-        if (stop == "max_tokens")
+        if (result.Error is { } broke) return new ReconcileAnswer([], call, broke);
+        if (result.StopReason == "max_tokens")
             return new ReconcileAnswer([], call, $"the answer ran out of output ({usage.OutputTokens:N0} tokens)");
-        return new ReconcileAnswer(AssemblyReconcile.ParseEdits(AnthropicHttp.ReadToolInput(doc.RootElement) ?? "{}", r.Path), call);
+        return new ReconcileAnswer(AssemblyReconcile.ParseEdits(result.ToolJson ?? "{}", r.Path), call);
     }
 }

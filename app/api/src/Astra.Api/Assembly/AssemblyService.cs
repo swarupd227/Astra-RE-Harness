@@ -365,6 +365,38 @@ public sealed class AssemblyService
         @"(?<verdict>Passed|Failed)!\s*-\s*Failed:\s*(?<failed>\d+),\s*Passed:\s*(?<passed>\d+),\s*Skipped:\s*(?<skipped>\d+),\s*Total:\s*(?<total>\d+)",
         System.Text.RegularExpressions.RegexOptions.Compiled);
 
+    // `dotnet test` at normal verbosity ends each test run with a block instead: "Total tests: 101", "Passed: 86",
+    // "Failed: 0", "Skipped: 15" (a count it has none of is left out).
+    private static readonly System.Text.RegularExpressions.Regex DotnetBlock = new(
+        @"^\s*Total tests:\s*(?<total>\d+)\s*$(?<rest>(?:\r?\n\s*(?:Passed|Failed|Skipped):\s*\d+\s*$)*)",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.Multiline);
+
+    /// <summary>Total, failed and skipped tests over every test run in a <c>dotnet test</c> log, in either summary format.</summary>
+    public static (int Total, int Failed, int Skipped) DotnetTestCounts(string log)
+    {
+        int total = 0, failed = 0, skipped = 0;
+        var oneLine = DotnetSummary.Matches(log);
+        if (oneLine.Count > 0)
+        {
+            foreach (System.Text.RegularExpressions.Match m in oneLine)
+            {
+                total += int.Parse(m.Groups["total"].Value);
+                failed += int.Parse(m.Groups["failed"].Value);
+                skipped += int.Parse(m.Groups["skipped"].Value);
+            }
+            return (total, failed, skipped);
+        }
+        foreach (System.Text.RegularExpressions.Match m in DotnetBlock.Matches(log))
+        {
+            total += int.Parse(m.Groups["total"].Value);
+            var rest = m.Groups["rest"].Value;
+            int Count(string label) => System.Text.RegularExpressions.Regex.Match(rest, label + @":\s*(\d+)") is { Success: true } c ? int.Parse(c.Groups[1].Value) : 0;
+            failed += Count("Failed");
+            skipped += Count("Skipped");
+        }
+        return (total, failed, skipped);
+    }
+
     /// <summary>
     /// The .NET gate for an assembled application: `dotnet build` of the application, then `dotnet test` of every unit's
     /// tests together, in this container (the .NET SDK is in the API image), holding one gate slot for both.
@@ -518,13 +550,7 @@ public sealed class AssemblyService
             _bus.Publish(row.Id, Agent, "test", "stage", null, "Running every unit's tests together…");
             var (testExit, testLog) = await Astra.Api.Validation.TestPackValidator.RunDotnetTestAsync(dir, ct);
             log.AppendLine(Tail(testLog, 200_000));
-            int total = 0, failed = 0, skipped = 0;
-            foreach (System.Text.RegularExpressions.Match m in DotnetSummary.Matches(testLog))
-            {
-                total += int.Parse(m.Groups["total"].Value);
-                failed += int.Parse(m.Groups["failed"].Value);
-                skipped += int.Parse(m.Groups["skipped"].Value);
-            }
+            var (total, failed, skipped) = DotnetTestCounts(testLog);
             row.TestsTotal = total;
             row.TestsFailed = failed;
             row.GateLogBlobUri = await blob.PutTextAsync(storage.Buckets.Scaffolds, $"assemblies/{row.Id:N}/gate.log", log.ToString(), "text/plain", ct);

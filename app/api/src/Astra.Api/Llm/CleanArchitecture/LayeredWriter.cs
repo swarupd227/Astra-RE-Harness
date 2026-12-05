@@ -135,25 +135,17 @@ public sealed class AnthropicLayeredWriter : ILayeredWriter
             ["messages"] = new[] { new Dictionary<string, object?> { ["role"] = "user", ["content"] = user } },
         };
 
+        // Streamed: a whole rewritten part takes minutes, longer than one plain request survives.
         var sw = Stopwatch.StartNew();
-        string responseBody;
-        try
-        {
-            var http = _httpFactory.CreateClient("anthropic-scaffold-generate");
-            var response = await AnthropicHttp.SendWithRetryAsync(
-                http, () => AnthropicHttp.BuildMessagesRequest(_anthropic, JsonSerializer.Serialize(body)),
-                _limiter, cacheKey: $"restructure:{prompt.Version}", _log, ct, maxAttempts: 3);
-            responseBody = response.Body;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-        {
-            _log.LogWarning(ex, "Restructure call failed for {Class} part {Part}", r.ClassName, r.Part.Number);
-            return new LayeredAnswer([], 0m, ex.Message);
-        }
+        var result = await AnthropicStream.ToolCallAsync(AnthropicStream.LongClient(_httpFactory), _anthropic, _limiter, body,
+            $"restructure:{prompt.Version}", _log, ct);
         sw.Stop();
-
-        using var doc = JsonDocument.Parse(responseBody);
-        var usage = AnthropicHttp.ReadUsage(doc.RootElement);
+        if (result.Error is { } failed && result.Usage.OutputTokens == 0)
+        {
+            _log.LogWarning("Restructure call failed for {Class} part {Part}: {Error}", r.ClassName, r.Part.Number, failed);
+            return new LayeredAnswer([], 0m, failed);
+        }
+        var usage = result.Usage;
         var modelUsed = usage.Model ?? _anthropic.Model;
         var cost = ModelPricing.Estimate("anthropic", modelUsed, usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.CacheCreationTokens);
         db.LlmCalls.Add(new LlmCall
@@ -175,10 +167,10 @@ public sealed class AnthropicLayeredWriter : ILayeredWriter
         });
         await db.SaveChangesAsync(CancellationToken.None);
 
-        var stop = doc.RootElement.TryGetProperty("stop_reason", out var sr) ? sr.GetString() : null;
-        if (stop == "max_tokens")
+        if (result.Error is { } broke) return new LayeredAnswer([], cost, broke);
+        if (result.StopReason == "max_tokens")
             return new LayeredAnswer([], cost, $"the answer ran out of output ({usage.OutputTokens:N0} tokens) before it was complete");
-        return new LayeredAnswer(ParseFiles(AnthropicHttp.ReadToolInput(doc.RootElement) ?? "{}"), cost);
+        return new LayeredAnswer(ParseFiles(result.ToolJson ?? "{}"), cost);
     }
 
     /// <summary>The tool input's files as (path, content); anything malformed is skipped.</summary>
