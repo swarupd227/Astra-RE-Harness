@@ -41,7 +41,7 @@ public static class ConversationEndpoints
         });
 
         // Who is busy: runs the Narrator is following, plus each agent's last post.
-        app.MapGet("/api/v1/copilot/agents", async (Narrator narrator, AppDbContext db, CancellationToken ct) =>
+        app.MapGet("/api/v1/copilot/agents", async (Narrator narrator, AppDbContext db, CopilotToolRegistry tools, CancellationToken ct) =>
         {
             var active = narrator.ActiveByAgent();
             // The rail follows the same rule as the rail's programmes: a test / scratch project's runs are not shown.
@@ -61,10 +61,21 @@ public static class ConversationEndpoints
                 .GroupBy(m => m.Agent!)
                 .Select(g => g.OrderByDescending(m => m.CreatedAt).Select(m => new { m.Agent, m.CreatedAt, m.Markdown, m.ConversationId }).First())
                 .ToListAsync(ct);
-            var ids = new[] { "orchestrator", "discovery", "spec", "migration", "validation", "planning", "architecture", "data", "release", "programme" };
+            // Astra writes every chat reply, but the tools it called belong to agents: credit each agent with the
+            // latest reply that used one of its tools, beside its own posts (narrated runs).
+            var replies = await db.ConversationMessages.AsNoTracking()
+                .Where(m => m.Role == "agent" && m.Agent == "orchestrator" && m.HiddenAt == null)
+                .OrderByDescending(m => m.CreatedAt).Take(400)
+                .Select(m => new AgentCredit.Reply(m.CreatedAt, m.ConversationId, m.Markdown, m.ToolCallsJson))
+                .ToListAsync(ct);
+            var credits = AgentCredit.FromReplies(replies, name => tools.Find(name)?.Agent);
+            // An agent with no action (no tool, no run) is not listed until it has one.
+            var ids = AgentCredit.Visible(tools.Tools, active.Where(kv => kv.Value.Count > 0).Select(kv => kv.Key));
             var agents = ids.Select(id =>
             {
-                var last = lastPosts.FirstOrDefault(p => p.Agent == id);
+                var post = lastPosts.FirstOrDefault(p => p.Agent == id);
+                AgentCredit.Credit? last = post is null ? null : new AgentCredit.Credit(post.CreatedAt, post.ConversationId, post.Markdown);
+                if (credits.TryGetValue(id, out var credited) && (last is null || credited.At > last.At)) last = credited;
                 var runs = active.TryGetValue(id, out var list) ? list : new List<Narrator.Tracked>();
                 var preview = last?.Markdown.Replace("\n", " ").Replace("**", "").Replace("`", "");
                 return new
@@ -73,7 +84,7 @@ public static class ConversationEndpoints
                     name = Narrator.AgentName(id),
                     activeRuns = runs.Count,
                     activeLabels = runs.Select(r => r.Label).Take(3),
-                    lastActivityAt = last?.CreatedAt,
+                    lastActivityAt = last?.At,
                     lastMessage = preview is null ? null : preview.Length > 140 ? preview[..140] + "…" : preview,
                     lastConversationId = last?.ConversationId,
                 };

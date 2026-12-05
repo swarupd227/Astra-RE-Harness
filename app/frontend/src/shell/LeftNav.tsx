@@ -351,7 +351,7 @@ export function AskAstraLink({ collapsed, onNavigate }: { collapsed: boolean; on
 }
 
 /**
- * The ten agents, driven by `GET /api/v1/copilot/agents` (polled by `useAgentActivity`). Folded by default to one
+ * The agents that can act, driven by `GET /api/v1/copilot/agents` (polled by `useAgentActivity`). Folded by default to one
  * line that says how many are working; open, each agent is a named row. An agent with `activeRuns > 0` gets the volt
  * pulsing ring — volt is reserved for "an agent is working" — and `data-active="true"`.
  */

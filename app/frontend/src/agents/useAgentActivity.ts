@@ -1,7 +1,8 @@
 /**
  * Who is busy right now. Polls `GET /api/v1/copilot/agents` every 30 s and
  * folds the answer onto the static agent roster, so a consumer (the rail)
- * always gets every agent — with zero activity until the endpoint answers.
+ * gets every agent with zero activity until the endpoint answers. Once it has answered, only the agents it lists
+ * are shown: an agent with no action yet (no tool, no run) is left off the rail.
  */
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -32,7 +33,8 @@ export function useAgentActivity() {
 
   const agents = useMemo<AgentActivityRow[]>(() => {
     const byId = new Map(wire.map((a) => [a.id, a] as const));
-    return AGENT_ORDER.map((id) => {
+    const ids = query.data ? AGENT_ORDER.filter((id) => byId.has(id)) : AGENT_ORDER;
+    return ids.map((id) => {
       const meta = AGENTS[id];
       const a = byId.get(id);
       return {
