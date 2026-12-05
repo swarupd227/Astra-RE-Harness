@@ -315,6 +315,7 @@ switch (scaffoldProvider.ToLowerInvariant())
     case "mock":
         builder.Services.AddSingleton<IScaffoldProvider, MockScaffoldProvider>();
         builder.Services.AddSingleton<Astra.Api.Llm.CleanArchitecture.ILayeredWriter, Astra.Api.Llm.CleanArchitecture.MockLayeredWriter>();
+        builder.Services.AddSingleton<Astra.Api.Assembly.IAssemblyReconciler, Astra.Api.Assembly.MockAssemblyReconciler>();
         break;
     case "anthropic":
     {
@@ -325,12 +326,14 @@ switch (scaffoldProvider.ToLowerInvariant())
                 "Falling back to MockScaffoldProvider. Set ANTHROPIC_API_KEY in .env to enable real scaffold generation.");
             builder.Services.AddSingleton<IScaffoldProvider, MockScaffoldProvider>();
             builder.Services.AddSingleton<Astra.Api.Llm.CleanArchitecture.ILayeredWriter, Astra.Api.Llm.CleanArchitecture.MockLayeredWriter>();
+        builder.Services.AddSingleton<Astra.Api.Assembly.IAssemblyReconciler, Astra.Api.Assembly.MockAssemblyReconciler>();
         }
         else
         {
             builder.Services.AddHttpClient("anthropic-scaffold-generate");
             builder.Services.AddSingleton<IScaffoldProvider, AnthropicScaffoldProvider>();
             builder.Services.AddSingleton<Astra.Api.Llm.CleanArchitecture.ILayeredWriter, Astra.Api.Llm.CleanArchitecture.AnthropicLayeredWriter>();
+            builder.Services.AddSingleton<Astra.Api.Assembly.IAssemblyReconciler, Astra.Api.Assembly.AnthropicAssemblyReconciler>();
         }
         break;
     }

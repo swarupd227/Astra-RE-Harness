@@ -165,7 +165,7 @@ public sealed class AssemblyService
 
             // ── compile + test, one gate slot ──
             if (string.Equals(row.TargetStack, Astra.Api.Llm.FaithfulConversion.Stack, StringComparison.OrdinalIgnoreCase))
-                await DotnetGateAsync(db, blob, storage, row, module, ct);
+                await DotnetGateAsync(db, sp.GetRequiredService<IAssemblyReconciler>(), blob, storage, row, module, ct);
             else if (string.Equals(row.TargetStack, CompileValidator.ReactPythonStack, StringComparison.OrdinalIgnoreCase))
                 await ReactPythonGateAsync(db, sp, blob, storage, row, module, request.AcceptanceTests, ct);
             else
@@ -369,7 +369,100 @@ public sealed class AssemblyService
     /// The .NET gate for an assembled application: `dotnet build` of the application, then `dotnet test` of every unit's
     /// tests together, in this container (the .NET SDK is in the API image), holding one gate slot for both.
     /// </summary>
-    private async Task DotnetGateAsync(AppDbContext db, IBlobClient blob, StorageOptions storage, ModuleAssembly row, AssembledModule module, CancellationToken ct)
+    private const int ReconcileRounds = 3;
+
+    /// <summary>
+    /// Up to <see cref="ReconcileRounds"/> rounds: the files the build errors are in (application code and stubs, never
+    /// the runtime or tests) each go to the reconciler with their errors and the declarations those name; the edits that
+    /// check out are applied and the application is rebuilt. A round that does not lower the error count is undone and
+    /// ends reconciling. Returns the files, the last build log and exit code, and how many edits were kept; the kept
+    /// edits are listed in ASSEMBLY.md.
+    /// </summary>
+    private async Task<(IReadOnlyDictionary<string, string> Files, string Log, int Exit, int Applied)> ReconcileAsync(AppDbContext db,
+        IAssemblyReconciler reconciler, ModuleAssembly row, IReadOnlyDictionary<string, string> original, string dir, string buildLog,
+        StringBuilder log, CancellationToken ct)
+    {
+        var files = new Dictionary<string, string>(original, StringComparer.Ordinal);
+        var applied = new List<(int Round, ReconcileEdit Edit)>();
+        var notes = new List<string>();
+        var exit = 1;
+        var errorsBefore = Llm.CleanArchitecture.CleanLayers.Errors(buildLog, files.Keys).Count;
+        var current = errorsBefore;
+        for (var round = 1; round <= ReconcileRounds; round++)
+        {
+            var errors = Llm.CleanArchitecture.CleanLayers.Errors(buildLog, files.Keys)
+                .Where(e => AssemblyReconcile.Editable(e.Path) && files.ContainsKey(e.Path)).ToList();
+            if (errors.Count == 0) break;
+            var byFile = errors.GroupBy(e => e.Path, StringComparer.Ordinal).ToList();
+            _bus.Publish(row.Id, Agent, "reconcile", "stage", null,
+                $"Round {round}: adapting {byFile.Count} file(s) with {errors.Count} error(s) to the real conversions of the units they call…");
+            using var gate = new SemaphoreSlim(4);
+            var snapshot = files;
+            var answers = await Task.WhenAll(byFile.Select(async g =>
+            {
+                await gate.WaitAsync(ct);
+                try
+                {
+                    var names = AssemblyReconcile.NamesIn(g, snapshot);
+                    return await reconciler.ReconcileAsync(new ReconcileRequest(g.Key, snapshot[g.Key], g.ToList(),
+                        AssemblyReconcile.Declarations(snapshot, names)), ct);
+                }
+                finally { gate.Release(); }
+            }));
+            foreach (var a in answers)
+            {
+                if (a.Call is { } call) db.LlmCalls.Add(call);
+                if (a.Error is { } err) notes.Add($"round {round}: a reconcile call failed: {err}");
+            }
+            await db.SaveChangesAsync(ct);
+            var (next, outcomes) = AssemblyReconcile.Apply(files, answers.SelectMany(a => a.Edits));
+            var kept = outcomes.Where(o => o.Rejected is null).Select(o => o.Edit).ToList();
+            var rejected = outcomes.Count - kept.Count;
+            _bus.Log(row.Id, Agent, "reconcile", $"Round {round}: {kept.Count} edit(s) applied{(rejected > 0 ? $", {rejected} rejected (they did not match the file)" : "")}.");
+            if (kept.Count == 0) break;
+
+            foreach (var path in kept.Select(k => k.Path).Distinct()) await File.WriteAllTextAsync(Path.Combine(dir, path), next[path], ct);
+            var (newExit, newLog) = await Astra.Api.Validation.CompileValidator.RunDotnetBuildAsync(dir, ct);
+            var after = newExit == 0 ? 0 : Llm.CleanArchitecture.CleanLayers.Errors(newLog, next.Keys).Count;
+            log.AppendLine($"── reconcile round {round}: {kept.Count} edit(s), {current} → {after} error(s) ──");
+            log.AppendLine(Tail(newLog, 60_000));
+            if (newExit != 0 && after >= current)
+            {
+                // Not better: undo this round and stop.
+                foreach (var path in kept.Select(k => k.Path).Distinct()) await File.WriteAllTextAsync(Path.Combine(dir, path), files[path], ct);
+                notes.Add($"round {round}: {kept.Count} edit(s) were undone ({current} → {after} errors, not fewer).");
+                _bus.Log(row.Id, Agent, "reconcile", $"Round {round} did not reduce the errors ({current} → {after}); undone.");
+                break;
+            }
+            files = next;
+            applied.AddRange(kept.Select(k => (round, k)));
+            buildLog = newLog;
+            exit = newExit;
+            current = after;
+            _bus.Log(row.Id, Agent, "reconcile", newExit == 0 ? "The application builds." : $"{after} error(s) left.");
+            if (newExit == 0) break;
+        }
+        if (applied.Count == 0) return (original, buildLog, exit, 0);
+        if (files.TryGetValue("ASSEMBLY.md", out var md))
+            files["ASSEMBLY.md"] = md.TrimEnd() + "\n" + AssemblyReconcile.Describe(applied, errorsBefore, current, notes);
+        return (files, buildLog, exit, applied.Count);
+    }
+
+    private static async Task<string> StorePackageAsync(IBlobClient blob, StorageOptions storage, ModuleAssembly row,
+        IReadOnlyDictionary<string, string> files, CancellationToken ct)
+    {
+        var manifest = JsonSerializer.Serialize(new
+        {
+            assemblyId = row.Id,
+            name = row.Name,
+            targetStack = row.TargetStack,
+            files = files.Select(f => new { path = f.Key, content = f.Value }),
+        }, Json);
+        return await blob.PutTextAsync(storage.Buckets.Scaffolds, $"assemblies/{row.Id:N}/package.json", manifest, "application/json", ct);
+    }
+
+    private async Task DotnetGateAsync(AppDbContext db, IAssemblyReconciler reconciler, IBlobClient blob, StorageOptions storage,
+        ModuleAssembly row, AssembledModule module, CancellationToken ct)
     {
         _bus.Publish(row.Id, Agent, "compile", "stage", null, "Waiting for a build slot…");
         using var slot = await GateExecutorPool.Shared.AcquireAsync(ct, ahead =>
@@ -390,12 +483,29 @@ public sealed class AssemblyService
             _bus.Publish(row.Id, Agent, "compile", "stage", null, "Building the assembled application…");
             var (buildExit, buildLog) = await Astra.Api.Validation.CompileValidator.RunDotnetBuildAsync(dir, ct);
             log.AppendLine(Tail(buildLog, 120_000));
+
+            // ── reconcile: units were converted against stubs of each other; adapt call sites to the real conversions ──
+            var reconciled = 0;
+            if (buildExit != 0)
+            {
+                var (files, rebuilt, exit, applied) = await ReconcileAsync(db, reconciler, row, module.Files, dir, buildLog, log, ct);
+                if (applied > 0)
+                {
+                    reconciled = applied;
+                    buildExit = exit;
+                    buildLog = rebuilt;
+                    row.PackageBlobUri = await StorePackageAsync(blob, storage, row, files, ct);
+                    row.FileCount = files.Count;
+                }
+            }
+
             row.CompileStatus = buildExit == 0 ? "PASSED" : "FAILED";
+            var reconciledNote = reconciled > 0 ? $" after {reconciled} call site(s) were adapted to the real conversions (ASSEMBLY.md lists them)" : "";
             if (buildExit != 0)
             {
                 var errors = System.Text.RegularExpressions.Regex.Matches(buildLog, @": error [A-Z]+\d+").Count;
                 row.GateLogBlobUri = await blob.PutTextAsync(storage.Buckets.Scaffolds, $"assemblies/{row.Id:N}/gate.log", log.ToString(), "text/plain", ct);
-                await FinishAsync(db, row, "FAILED", $"Assembled {row.UnitCount} code units, but the application does not build ({errors} compile error line(s)). The log says where.", ct);
+                await FinishAsync(db, row, "FAILED", $"Assembled {row.UnitCount} code units, but the application does not build ({errors} compile error line(s){reconciledNote}). The log says where.", ct);
                 return;
             }
             if (!Directory.Exists(Path.Combine(dir, "tests")))
@@ -421,7 +531,7 @@ public sealed class AssemblyService
             row.TestStatus = total == 0 && testExit != 0 ? "ERRORED" : failed == 0 && testExit == 0 ? "PASSED" : "FAILED";
             var skippedNote = skipped > 0 ? $" ({skipped} skipped: they need code whose source is not in the project)" : "";
             if (row.TestStatus == "PASSED")
-                await FinishAsync(db, row, "PASSED", $"One application from {row.UnitCount} code units: it builds and all {total - skipped} runnable tests pass{skippedNote}.", ct);
+                await FinishAsync(db, row, "PASSED", $"One application from {row.UnitCount} code units: it builds{reconciledNote} and all {total - skipped} runnable tests pass{skippedNote}.", ct);
             else if (row.TestStatus == "ERRORED")
                 await FinishAsync(db, row, "FAILED", "The application builds, but its tests did not run (the tests project does not build). The log says why.", ct);
             else

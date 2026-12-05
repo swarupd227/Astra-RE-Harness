@@ -238,10 +238,14 @@ public sealed class DotnetFaithfulAssembler : IModuleAssembler
         return result;
     }
 
+    // A method is the same when its name and parameter types (with ref/out/in) match, so two units that stubbed one
+    // routine with different parameter types (ShowMessage(short, …) and ShowMessage(cErrorType, …)) keep both
+    // overloads, each unit's calls binding to its own; static-ness, names, defaults and return types are not compared
+    // (C# cannot overload on them).
     private static string MemberKey(MemberDeclarationSyntax m) => m switch
     {
-        MethodDeclarationSyntax x => $"method:{x.Identifier.Text}/{x.ParameterList.Parameters.Count}",
-        ConstructorDeclarationSyntax x => $"ctor/{x.ParameterList.Parameters.Count}",
+        MethodDeclarationSyntax x => $"method:{x.Identifier.Text}({ParameterTypes(x.ParameterList)})",
+        ConstructorDeclarationSyntax x => $"ctor({ParameterTypes(x.ParameterList)})",
         PropertyDeclarationSyntax x => $"prop:{x.Identifier.Text}",
         IndexerDeclarationSyntax x => $"indexer/{x.ParameterList.Parameters.Count}",
         FieldDeclarationSyntax x => "field:" + string.Join(",", x.Declaration.Variables.Select(v => v.Identifier.Text)),
@@ -250,6 +254,14 @@ public sealed class DotnetFaithfulAssembler : IModuleAssembler
         DelegateDeclarationSyntax x => $"delegate:{x.Identifier.Text}",
         _ => "other:" + m.ToString().GetHashCode(StringComparison.Ordinal),
     };
+
+    private static string ParameterTypes(ParameterListSyntax list) => string.Join(",", list.Parameters.Select(p =>
+    {
+        var kind = p.Modifiers.Any(t => t.IsKind(SyntaxKind.RefKeyword) || t.IsKind(SyntaxKind.OutKeyword) || t.IsKind(SyntaxKind.InKeyword)) ? "ref " : "";
+        var type = Regex.Replace(p.Type?.ToString() ?? "", @"\s+", "");
+        // object? and object are one type to the compiler; so are string? and string.
+        return kind + type.TrimEnd('?');
+    }));
 
     private static string LibraryProject(string name) => $"""
         <Project Sdk="Microsoft.NET.Sdk.Razor">

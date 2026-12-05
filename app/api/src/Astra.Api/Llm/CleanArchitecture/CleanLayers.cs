@@ -110,7 +110,7 @@ public static class CleanLayers
         return sb.ToString();
     }
 
-    private static string? Signature(MemberDeclarationSyntax m) => m switch
+    internal static string? Signature(MemberDeclarationSyntax m) => m switch
     {
         MethodDeclarationSyntax x => $"{x.Modifiers} {x.ReturnType} {x.Identifier}{x.TypeParameterList}{x.ParameterList};".Trim(),
         ConstructorDeclarationSyntax x => $"{x.Modifiers} {x.Identifier}{x.ParameterList};".Trim(),
