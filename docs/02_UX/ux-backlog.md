@@ -491,8 +491,9 @@ E13. **Java summary mixes behaviour with upgrade advice** ("For Java 21 + Spring
      prompt is an upgrade prompt; behaviour first, migration notes in their own section. **Prompt changed (java-extract
      v1.1):** summary and invariants are behaviour only; upgrade advice stays in its own sections. **Verified:** the
      `Bank.deposit` summary is pure behaviour. Still open: its modernisation opportunities are about OTHER code (main's
-     switch, the menu, the Account class) — 10 of 16 claims cite outside the unit. Next: upgrade claims only for code
-     inside the unit.
+     switch, the menu, the Account class) — 10 of 16 claims cite outside the unit. **(Done)** java-extract v1.2: upgrade
+     claims only for code inside the unit. **Verified 2026-12-05 on Azure (38d6ed7):** `Bank.transfer` (L55–69) — 17
+     claims, 0 cite outside the unit, summary pure behaviour, 2 modernisation opportunities both about `transfer` itself.
 E14. **(Done)** **Provider shown twice** on the draft spec and spec review (call strip + provider card). Next to the call
      strip the card shows only its trust chips, read from the same call (it used to show the platform default).
 E15. **Line ranges disagree** — code unit L42–53, spec "lines 43-53". Cause found: the prompt sent the whole file without
@@ -524,6 +525,9 @@ E24. **(Done)** **Citation-integrity check only checks that lines exist**, not t
      the box was hard-coded green and checked nothing. It now reads every citation: ranges that do not exist fail it,
      ranges outside the unit's lines are listed as a warning (the signed Java `withdraw` spec has 12 of 29 outside
      L42–53), and it says plainly that whether the lines support the claim is the reviewer's check.
+     Data fix 2026-12-05: the re-sync bug (fixed in 283f945) had copied `Bank.withdraw`'s signed spec onto the abstract
+     `Account.withdraw` (L21). It was revised as SME through the supported Revise action (spec d84d8e8e → DRAFT,
+     revision 1 keeps the signed version and the reason); `Bank.withdraw` keeps its own signed spec 8b17b7d5.
 E25. **(Done)** **Sign dialog does not fit a narrow window** — its Sign button sits below the viewport and the dialog does
      not scroll. The dialog is now at most 92 % of the window high and scrolls inside.
 E26. **(Done)** **Java project defaults to ".NET 10"**, which cannot build Java; every stack card says "No Java archetype…" and Java
@@ -544,6 +548,12 @@ E32. **20 claims for a 9-line function** — six side-effect claims restate the 
      **Not enough (checked 2026-12-02):** `Calculator::multiply` (10 lines) still got 21 claims — six side effects, one
      per I/O line, plus mandatory object-lifetime/exception/UB sections. Next: the C++ prompt itself — one claim per
      interaction (prompt + read), and lifetime/UB sections only when there is something non-trivial to say.
+     **cpp-extract v1.1 (76e7912), checked 2026-12-05 on Azure (38d6ed7):** `Calculator::subtract` (L18–27) — 18
+     claims. Better: one side effect per prompt-and-read (4 instead of 6), every citation exact, the 7 citations outside
+     the unit point at the callee `parseInput` (L78–92) it relies on. Still open: two "undefined behaviour" claims that
+     are not UB (stream failure; inf − inf = NaN, said again as EC-4), and two lifetime claims for local `std::string`s.
+     Next, if wanted: UB only from the listed categories (no "Other" for ordinary edge cases), and no lifetime claim for
+     a value-type local that never escapes.
 E33. **Spec review does not refresh after the thread acts** — "Accept every claim except …" was done (13 accepted) but the
      page said 0 / 20 until reloaded.
 E34. **(Done)** **Code generation shows "0 files so far" for ~85 s** with no sign of life. The model answers in one
