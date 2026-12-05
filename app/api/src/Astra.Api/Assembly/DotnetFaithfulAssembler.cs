@@ -50,6 +50,7 @@ public sealed class DotnetFaithfulAssembler : IModuleAssembler
         var assembled = new List<AssembledUnit>();
         var stubSources = new List<(string Unit, string Path, string Content)>();
         var sharedSeen = new Dictionary<string, (string Content, List<string> Units)>(StringComparer.Ordinal);
+        var sharedAt = new Dictionary<string, DateTimeOffset?>(StringComparer.Ordinal);
         var hasPages = false;
 
         foreach (var u in byUnit)
@@ -63,12 +64,18 @@ public sealed class DotnetFaithfulAssembler : IModuleAssembler
                     continue;
                 if (path.StartsWith("src/Vb6Runtime/", StringComparison.Ordinal) || Shared.Contains(path))
                 {
-                    if (!sharedSeen.TryGetValue(path, out var s)) sharedSeen[path] = (content, new List<string> { u.UnitName });
+                    if (!sharedSeen.TryGetValue(path, out var s)) { sharedSeen[path] = (content, new List<string> { u.UnitName }); sharedAt[path] = u.GeneratedAt; }
                     else
                     {
                         s.Units.Add(u.UnitName);
                         if (s.Content != content)
-                            conflicts.Add(new("shared-file", path, "Two units carry different copies; the first is kept.", [s.Units[0], u.UnitName]));
+                        {
+                            // The runtime and the shell only grow between archetype versions, so the newest package's copy
+                            // serves every unit (an older copy lacks types newer units use, e.g. VbToolbarButton).
+                            var newer = (u.GeneratedAt ?? DateTimeOffset.MinValue) > (sharedAt.GetValueOrDefault(path) ?? DateTimeOffset.MinValue);
+                            if (newer) { sharedSeen[path] = (content, s.Units); sharedAt[path] = u.GeneratedAt; }
+                            conflicts.Add(new("shared-file", path, "Two units carry different copies; the newest package's is kept.", [s.Units[0], u.UnitName]));
+                        }
                     }
                     continue;
                 }

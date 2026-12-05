@@ -155,6 +155,25 @@ public class DotnetFaithfulAssemblerTests
         Assert.Equal(2, paths.Distinct(StringComparer.OrdinalIgnoreCase).Count());
     }
 
+    [Fact]
+    public void The_runtime_comes_from_the_newest_package()
+    {
+        Dictionary<string, string> Pkg(string cls, string runtime)
+        {
+            var f = Shell();
+            f["src/Vb6Runtime/Controls.cs"] = runtime;
+            f[$"src/{cls}.cs"] = $"namespace Faithful.Vb6App;\npublic static partial class {cls} {{ }}\n";
+            return f;
+        }
+        var old = new UnitPackage(Guid.NewGuid(), "A", "Modules/modA.bas", Guid.NewGuid(), Pkg("modA", "// old runtime\n"), DateTimeOffset.UtcNow.AddDays(-3));
+        var fresh = new UnitPackage(Guid.NewGuid(), "B", "Modules/modB.bas", Guid.NewGuid(), Pkg("modB", "// new runtime\n"), DateTimeOffset.UtcNow);
+        foreach (var order in new[] { new[] { old, fresh }, new[] { fresh, old } })
+        {
+            var a = new DotnetFaithfulAssembler().Assemble(order, new AssemblyOptions("Two"));
+            Assert.Equal("// new runtime\n", a.Files["src/Vb6Runtime/Controls.cs"]);
+        }
+    }
+
     private static string FindInSourceTree(string relative)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
