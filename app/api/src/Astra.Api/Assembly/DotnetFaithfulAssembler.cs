@@ -196,6 +196,9 @@ public sealed class DotnetFaithfulAssembler : IModuleAssembler
         }
 
         var result = new List<(string Path, string Content, List<string> Owners)>(kept);
+        // MSBuild compares item paths ignoring case, so VbToolBar and VbToolbar (two C# types) cannot both be
+        // Stubs/Units/VbToolbar.cs (NETSDK1022): a later name that collides that way gets a numbered file name.
+        var taken = new HashSet<string>(kept.Select(k => k.Path), StringComparer.OrdinalIgnoreCase);
         foreach (var (key, e) in types.OrderBy(t => t.Key, StringComparer.Ordinal))
         {
             var name = key[(key.LastIndexOf('.') + 1)..];
@@ -221,7 +224,9 @@ public sealed class DotnetFaithfulAssembler : IModuleAssembler
                 var decl = t.WithMembers(SyntaxFactory.List(e.Members)).NormalizeWhitespace("    ", "\n");
                 sb.Append(decl.ToFullString()).Append('\n');
             }
-            result.Add(($"{e.Dir}/{name}.cs", sb.ToString(), e.Owners));
+            var file = $"{e.Dir}/{name}.cs";
+            for (var n = 2; !taken.Add(file); n++) file = $"{e.Dir}/{name}.{n}.cs";
+            result.Add((file, sb.ToString(), e.Owners));
         }
         return result;
     }

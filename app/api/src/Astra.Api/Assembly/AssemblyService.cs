@@ -244,6 +244,13 @@ public sealed class AssemblyService
             if (files.Count == 0) { excluded.Add(new(u.Id, u.Name, u.Path, "its package could not be read")); continue; }
             included.Add(new UnitPackage(u.Id, u.Name, u.Path, sid, files, generatedAt.GetValueOrDefault(sid)));
         }
+        // A 1:1 package is the routine's whole source file: every routine of a file already included comes with it,
+        // whatever its own (older) package's gates said, so it is not "left out".
+        if (Llm.FaithfulConversion.IsFaithful(row.TargetStack))
+        {
+            var covered = included.Select(i => i.SourcePath).ToHashSet(StringComparer.Ordinal);
+            excluded = excluded.Where(e => !covered.Contains(e.SourcePath)).ToList();
+        }
         return (included, excluded);
     }
 

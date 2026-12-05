@@ -142,6 +142,19 @@ public class DotnetFaithfulAssemblerTests
             }
     }
 
+    [Fact]
+    public void Two_stub_types_whose_names_differ_only_in_case_get_two_file_names()
+    {
+        var conflicts = new List<AssemblyConflict>();
+        var merged = DotnetFaithfulAssembler.MergeStubs(
+        [
+            ("A", "src/Stubs/Units/frmMain.cs", "namespace Faithful.Vb6App;\npublic class VbToolBar { public int X { get; set; } }\npublic class VbToolbar { public int Y { get; set; } }\n"),
+        ], conflicts);
+        var paths = merged.Select(m => m.Path).ToList();
+        Assert.Equal(2, paths.Count);
+        Assert.Equal(2, paths.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+    }
+
     private static string FindInSourceTree(string relative)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
