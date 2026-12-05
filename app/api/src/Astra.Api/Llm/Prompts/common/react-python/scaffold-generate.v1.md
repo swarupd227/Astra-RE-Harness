@@ -211,6 +211,10 @@ Rules:
     form, and the form starts from a request the outside service accepts:
     the workbook's current values when the user message lists them, otherwise
     at least one item in any list the service requires to be non-empty.
+    The first screen looks like what the workbook user sees: inputs from a
+    sheet the user message marks **hidden** go in a collapsible section per
+    sheet (a `<details>` titled after the sheet, closed by default), still
+    pre-set to the workbook's values and still sent in the request.
 19. **Tests are plain functions.** No pytest plugin beyond pytest itself is
     installed, so an `async def test_…` is skipped, not run. Write every test
     as `def test_…`; call async code with `asyncio.run(…)`, and test routes

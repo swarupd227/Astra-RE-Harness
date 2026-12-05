@@ -8,7 +8,9 @@ namespace Astra.Api.Tests;
 /// <summary>A generated form starts where the workbook was and offers the workbook's own choices.</summary>
 public class WorkbookInputsTests
 {
-    private static byte[] Book(params (string name, string cells)[] sheets)
+    private static byte[] Book(params (string name, string cells)[] sheets) => Book(Array.Empty<string>(), sheets);
+
+    private static byte[] Book(string[] hidden, params (string name, string cells)[] sheets)
     {
         using var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
@@ -20,7 +22,7 @@ public class WorkbookInputsTests
             }
             const string ns = "xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
             Put("xl/workbook.xml", $"<workbook {ns}><sheets>" +
-                string.Concat(sheets.Select((s, i) => $"<sheet name=\"{s.name}\" sheetId=\"{i + 1}\" r:id=\"rId{i + 1}\"/>")) + "</sheets></workbook>");
+                string.Concat(sheets.Select((s, i) => $"<sheet name=\"{s.name}\" sheetId=\"{i + 1}\"{(hidden.Contains(s.name) ? " state=\"hidden\"" : "")} r:id=\"rId{i + 1}\"/>")) + "</sheets></workbook>");
             Put("xl/_rels/workbook.xml.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" +
                 string.Concat(sheets.Select((s, i) => $"<Relationship Id=\"rId{i + 1}\" Target=\"worksheets/sheet{i + 1}.xml\"/>")) + "</Relationships>");
             Put("xl/sharedStrings.xml", $"<sst {ns}><si><t>Yes</t></si></sst>");
@@ -69,6 +71,23 @@ public class WorkbookInputsTests
         Assert.Equal(new[] { "Yes", "No" }, inline);
         Assert.Null(WorkbookInputs.AllowedValues(new WorkbookValidation("E5", "decimal", ">0", null, null), "1. Dashboard", sheets));
         Assert.Null(WorkbookInputs.AllowedValues(new WorkbookValidation("E9", "list", "=Missing!$A$1:$A$2", null, null), "1. Dashboard", sheets));
+    }
+
+    [Fact]
+    public void Inputs_on_a_sheet_the_workbook_hides_are_marked_for_a_closed_section()
+    {
+        var bytes = Book(new[] { "Coverage" },
+            ("1. Dashboard", "<row r=\"5\">" + S("D5", "Trip cost") + "<c r=\"E5\"><v>6666</v></c></row>"),
+            ("Coverage", "<row r=\"5\">" + S("B5", "Trip Cancellation") + S("D5", "Yes") + "</row>"));
+        var surface = WorkbookSurface.Read(bytes, "Book.xlsm");
+        Assert.Equal("hidden", surface.Sheets.Single(s => s.Name == "Coverage").State);
+
+        var note = WorkbookInputs.Describe(bytes, surface, new[] { "1. Dashboard", "Coverage" })!;
+
+        var lines = note.Split('\n');
+        Assert.Contains(lines, l => l.StartsWith("### Sheet \"Coverage\" (hidden in the workbook") && l.Contains("closed by default"));
+        Assert.Contains(lines, l => l.StartsWith("### Sheet \"1. Dashboard\" — "));
+        Assert.Contains("- D5 = \"Yes\"", note);   // still listed: a hidden input still feeds the result
     }
 
     /// <summary>Local only: writes the note for every module of the workbook in ASTRA_WB to ASTRA_WB + ".inputs.md".</summary>

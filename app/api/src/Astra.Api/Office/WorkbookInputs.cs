@@ -130,7 +130,7 @@ public static class WorkbookInputs
         foreach (var name in moduleSheets.Where(sheets.ContainsKey))
         {
             var cells = sheets[name];
-            sb.AppendLine().AppendLine($"### Sheet \"{name}\" — {cells.Count} filled cells{(cells.Count > MaxCellsPerSheet ? $", first {MaxCellsPerSheet} shown" : "")}");
+            sb.AppendLine().AppendLine($"### Sheet \"{name}\"{HiddenNote(surface, name)} — {cells.Count} filled cells{(cells.Count > MaxCellsPerSheet ? $", first {MaxCellsPerSheet} shown" : "")}");
             foreach (var c in cells.Take(MaxCellsPerSheet))
                 sb.AppendLine($"- {c.Address} = {Show(c.Value)}{(c.Formula ? " (formula)" : "")}");
             if (sb.Length > MaxChars) break;
@@ -151,6 +151,15 @@ public static class WorkbookInputs
         var text = sb.ToString().TrimEnd();
         return text.Length > MaxChars ? text[..MaxChars] + "\n- … (cut to size)" : text;
     }
+
+    /// <summary>
+    /// " (hidden …)" when the workbook hides the sheet from its user: its inputs are real (they feed the result) but the
+    /// user never sees them, so the form keeps them out of the first screen.
+    /// </summary>
+    internal static string HiddenNote(WorkbookSurfaceResult surface, string sheet) =>
+        surface.Sheets.FirstOrDefault(s => s.Name.Equals(sheet, StringComparison.OrdinalIgnoreCase))?.State is "hidden" or "veryHidden"
+            ? " (hidden in the workbook: the user never sees this sheet — put its inputs in a section closed by default)"
+            : "";
 
     /// <summary>A rule's source is a range (<c>=Lists!$A$2:$A$9</c>, <c>'Rates'!$V$3:$V$6</c>, <c>$A$1:$A$4</c>), not an inline list.</summary>
     private static bool IsReference(string src) =>
