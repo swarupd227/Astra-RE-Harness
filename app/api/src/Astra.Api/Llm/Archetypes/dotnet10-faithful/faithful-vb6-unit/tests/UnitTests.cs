@@ -4,6 +4,10 @@ using Faithful.Provenance;
 using Faithful.Vb6;
 using Xunit;
 
+// VB6 module state is static (App.Dialogs, module globals, Err): tests that set it must not interleave, or one test's
+// queued answer or global reaches another test's call. Seen: this file's message-box test failing beside the claim tests.
+[assembly: CollectionBehavior(DisableTestParallelization = true)]
+
 namespace Faithful.Tests;
 
 public class UnitTests
