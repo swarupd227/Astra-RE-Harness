@@ -140,6 +140,70 @@ public class AssemblyReconcileTests
     }
 
     [Fact]
+    public void What_a_dropped_stub_of_a_converted_unit_has_that_the_application_lacks_is_kept_and_compiles()
+    {
+        // The real ScheduleMod, and stubs other units wrote (Globals; GradeLevelStructure with an array field).
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["src/ScheduleMod.cs"] = "namespace Faithful.Vb6App;\npublic static partial class ScheduleMod\n{\n" +
+                                     "    public static string ToDate(string psDate, ref string psDayMonth) => psDate;\n    public static int COURSE_LENGTH;\n}\n",
+        };
+        var stubs = new List<(string Unit, string Path, string Content)>
+        {
+            ("B", "src/Stubs/Libraries/Globals.cs", "namespace Faithful.Vb6App;\npublic static partial class Globals { public static string mvarDataPath = \"\"; }\n"),
+            ("B", "src/Stubs/Units/GradeLevelStructure.cs", "namespace Faithful.Vb6App;\npublic struct GradeLevelStructure { public short TotalGradeLevels; public string[] GRADEPrefixed; }\n"),
+        };
+        // ConflictMatrix's stub of ScheduleMod, dropped because ScheduleMod is converted.
+        var dropped = new List<(string Unit, string Path, string Content)>
+        {
+            ("A", "src/Stubs/Units/ScheduleMod.cs", """
+                namespace Faithful.Vb6App;
+                public partial struct GradeLevelStructure
+                {
+                    public string GXFileName(int index) => throw new System.NotImplementedException();
+                    public int TotalGradeLevels => throw new System.NotImplementedException();
+                    public string GRADEPrefixed(int index) => throw new System.NotImplementedException();
+                }
+                public enum GetExactFolder { Exact = 1 }
+                public static partial class ScheduleMod
+                {
+                    public static string ToDate(string psDate, short a, short b, string psDayMonth = "") => throw new System.NotImplementedException();
+                    public static void GetInactiveCourses(int[] courses) => throw new System.NotImplementedException();
+                    public static int COURSE_LENGTH;
+                    public static string mvarDataPath = "";
+                }
+                """),
+        };
+
+        var carried = DotnetFaithfulAssembler.CarryUnconverted(dropped, files, stubs);
+        Assert.Contains("ScheduleMod.GetInactiveCourses", carried);
+        Assert.Contains("GetExactFolder", carried);
+        Assert.DoesNotContain("ScheduleMod.ToDate", carried);         // the real one stands
+        Assert.DoesNotContain("ScheduleMod.COURSE_LENGTH", carried);
+        Assert.DoesNotContain("ScheduleMod.mvarDataPath", carried);   // Globals declares it: no shadowing
+
+        var conflicts = new List<AssemblyConflict>();
+        var merged = DotnetFaithfulAssembler.MergeStubs(stubs, conflicts);
+        var schedule = Assert.Single(merged, m => m.Path.EndsWith("/ScheduleMod.cs", StringComparison.Ordinal)).Content;
+        Assert.Contains("public static partial class ScheduleMod", schedule);
+        Assert.Contains("GetInactiveCourses", schedule);
+        var grade = Assert.Single(merged, m => m.Path.EndsWith("/GradeLevelStructure.cs", StringComparison.Ordinal)).Content;
+        Assert.Contains("GXFileName", grade);
+        Assert.Contains("public string[] GRADEPrefixed;", grade);
+        Assert.DoesNotContain("string GRADEPrefixed(int index)", grade);
+        Assert.DoesNotContain("int TotalGradeLevels =>", grade);
+        Assert.Contains(conflicts, c => c.Detail.Contains("GradeLevelStructure.GRADEPrefixed"));
+
+        // Real code and merged stubs build together.
+        var trees = files.Values.Concat(merged.Select(m => m.Content)).Select(s => Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(s));
+        var compilation = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create("t", trees,
+            [Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+             Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "System.Runtime.dll"))],
+            new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
+        Assert.Empty(compilation.GetDiagnostics().Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error));
+    }
+
+    [Fact]
     public void Stub_overloads_with_different_parameter_types_are_both_kept()
     {
         var conflicts = new List<AssemblyConflict>();

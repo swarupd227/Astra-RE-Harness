@@ -49,6 +49,7 @@ public sealed class DotnetFaithfulAssembler : IModuleAssembler
 
         var assembled = new List<AssembledUnit>();
         var stubSources = new List<(string Unit, string Path, string Content)>();
+        var droppedStubs = new List<(string Unit, string Path, string Content)>();
         var sharedSeen = new Dictionary<string, (string Content, List<string> Units)>(StringComparer.Ordinal);
         var sharedAt = new Dictionary<string, DateTimeOffset?>(StringComparer.Ordinal);
         var hasPages = false;
@@ -83,7 +84,10 @@ public sealed class DotnetFaithfulAssembler : IModuleAssembler
                 {
                     if (path.StartsWith(StubsUnits, StringComparison.Ordinal)
                         && realClasses.Contains(Path.GetFileNameWithoutExtension(path).Split('.')[0]))
-                        continue;   // the real conversion is in the application
+                    {
+                        droppedStubs.Add((u.UnitName, path, content));   // the real conversion is in the application
+                        continue;
+                    }
                     stubSources.Add((u.UnitName, path, content));
                     continue;
                 }
@@ -112,6 +116,12 @@ public sealed class DotnetFaithfulAssembler : IModuleAssembler
             files[path] = content;
             if (owners.Count > 1) shared.Add(new SharedItem("file", Path.GetFileName(path), path, owners));
         }
+
+        // A dropped stub of a real unit can still hold what its caller needs and the application declares nowhere else
+        // (a library routine the converter guessed lived on that module; a member of a shared structure).
+        var carried = CarryUnconverted(droppedStubs, files, stubSources);
+        if (carried.Count > 0)
+            notes.Add($"{carried.Count} member(s) or type(s) from stubs of converted units are kept as stubs: the real conversions do not declare them (e.g. {string.Join(", ", carried.Take(5))}).");
 
         // Stubs that stay (libraries, units not in this application): one file per type, members merged.
         foreach (var (path, content, owners) in MergeStubs(stubSources, conflicts))
@@ -143,6 +153,88 @@ public sealed class DotnetFaithfulAssembler : IModuleAssembler
         files["ASSEMBLY.md"] = Describe(options.ModuleName, report);
         return new AssembledModule(files, report);
     }
+
+    /// <summary>
+    /// From stubs of units whose real conversion is in the application, keeps what the application declares nowhere
+    /// else, appended to <paramref name="stubSources"/> so it merges like any stub: members of the real class it lacks
+    /// (as another part of that partial class, with the real declaration's modifiers), and other types declared only
+    /// in stubs or not at all. A name declared anywhere else is never added again, so nothing shadows or duplicates a
+    /// real member. Returns what was kept, as Type.Member names.
+    /// </summary>
+    internal static List<string> CarryUnconverted(IReadOnlyList<(string Unit, string Path, string Content)> dropped,
+        IReadOnlyDictionary<string, string> files, List<(string Unit, string Path, string Content)> stubSources)
+    {
+        var carried = new List<string>();
+        if (dropped.Count == 0) return carried;
+
+        // What the application declares: real types (with their first declaration), and every member and type name anywhere.
+        var realTypes = new Dictionary<string, BaseTypeDeclarationSyntax>(StringComparer.Ordinal);
+        var memberNames = new HashSet<string>(StringComparer.Ordinal);
+        var stubTypes = new HashSet<string>(StringComparer.Ordinal);
+        void Scan(string content, bool real)
+        {
+            foreach (var t in CSharpSyntaxTree.ParseText(content).GetCompilationUnitRoot().DescendantNodes().OfType<BaseTypeDeclarationSyntax>())
+            {
+                if (real) realTypes.TryAdd(t.Identifier.Text, t); else stubTypes.Add(t.Identifier.Text);
+                if (t is TypeDeclarationSyntax td)
+                    foreach (var m in td.Members) foreach (var n in MemberNames(m)) memberNames.Add(n);
+                if (t is EnumDeclarationSyntax ed)
+                    foreach (var v in ed.Members) memberNames.Add(v.Identifier.Text);
+            }
+        }
+        foreach (var (path, content) in files)
+            if (IsUnitSource(path) || path.StartsWith("src/Vb6Runtime/", StringComparison.Ordinal)) Scan(content, real: true);
+        foreach (var s in stubSources) Scan(s.Content, real: false);
+
+        foreach (var (unit, path, content) in dropped)
+        {
+            var root = CSharpSyntaxTree.ParseText(content).GetCompilationUnitRoot();
+            var ns = root.DescendantNodes().OfType<BaseNamespaceDeclarationSyntax>().FirstOrDefault()?.Name.ToString() ?? "Faithful.Vb6App";
+            var sb = new StringBuilder();
+            foreach (var t in root.DescendantNodes().OfType<BaseTypeDeclarationSyntax>().Where(t => t.Parent is BaseNamespaceDeclarationSyntax or CompilationUnitSyntax))
+            {
+                var name = t.Identifier.Text;
+                if (realTypes.TryGetValue(name, out var real))
+                {
+                    // Only a partial class/struct can take another part; only members declared nowhere else are added.
+                    if (real is not TypeDeclarationSyntax rt || !rt.Modifiers.Any(SyntaxKind.PartialKeyword) || t is not TypeDeclarationSyntax st) continue;
+                    var isStatic = rt.Modifiers.Any(SyntaxKind.StaticKeyword);
+                    var missing = st.Members.Where(m => m is MethodDeclarationSyntax or FieldDeclarationSyntax or PropertyDeclarationSyntax
+                                                        && (!isStatic || m.Modifiers.Any(SyntaxKind.StaticKeyword) || m.Modifiers.Any(SyntaxKind.ConstKeyword))
+                                                        && MemberNames(m).All(n => !memberNames.Contains(n))).ToList();
+                    if (missing.Count == 0) continue;
+                    sb.Append($"{rt.Modifiers} {rt.Keyword.Text} {name}\n{{\n");
+                    foreach (var m in missing)
+                    {
+                        sb.Append("    ").Append(m.ToFullString().Trim()).Append('\n');
+                        foreach (var n in MemberNames(m)) { memberNames.Add(n); carried.Add($"{name}.{n}"); }
+                    }
+                    sb.Append("}\n\n");
+                }
+                else
+                {
+                    // A type declared only in stubs merges with them; one declared nowhere is kept whole.
+                    if (!stubTypes.Contains(name)) carried.Add(name);
+                    sb.Append(t.ToFullString().Trim()).Append("\n\n");
+                }
+            }
+            if (sb.Length == 0) continue;
+            var usings = string.Join("\n", root.Usings.Select(x => x.ToString().Trim()));
+            stubSources.Add((unit, path,
+                $"// TODO(faithful): kept from {unit}'s stub of a converted unit: the real conversion does not declare these.\nnamespace {ns};\n{usings}\n\n{sb}"));
+        }
+        return carried;
+    }
+
+    private static IEnumerable<string> MemberNames(MemberDeclarationSyntax m) => m switch
+    {
+        MethodDeclarationSyntax x => [x.Identifier.Text],
+        PropertyDeclarationSyntax x => [x.Identifier.Text],
+        FieldDeclarationSyntax x => x.Declaration.Variables.Select(v => v.Identifier.Text),
+        EventFieldDeclarationSyntax x => x.Declaration.Variables.Select(v => v.Identifier.Text),
+        BaseTypeDeclarationSyntax x => [x.Identifier.Text],
+        _ => [],
+    };
 
     /// <summary>A unit's own converted file (src/X.cs, src/X.PartN.cs, src/View_X.razor), not the runtime or a stub.</summary>
     private static bool IsUnitSource(string path) =>
@@ -194,7 +286,24 @@ public sealed class DotnetFaithfulAssembler : IModuleAssembler
                     if (!entry.Owners.Contains(unit)) entry.Owners.Add(unit);
                     if (m is TypeDeclarationSyntax td)
                         foreach (var member in td.Members)
-                            if (entry.Keys.Add(MemberKey(member))) entry.Members.Add(member);
+                        {
+                            // One name, one kind: a stub that made a VB6 array a method (Names(i)) does not add that
+                            // method beside another stub's field Names (CS0102); only methods share a name, as overloads.
+                            var isMethod = member is MethodDeclarationSyntax;
+                            var clash = MemberNames(member).FirstOrDefault(n => entry.Keys.Contains("name:" + n) && !(isMethod && entry.Keys.Contains("method-name:" + n)));
+                            if (clash is not null && !entry.Keys.Contains(MemberKey(member)))
+                            {
+                                conflicts.Add(new("stub", path, $"{name}.{clash} is declared as a different kind of member by another unit's stub; the first is kept.", [unit]));
+                                continue;
+                            }
+                            if (!entry.Keys.Add(MemberKey(member))) continue;
+                            entry.Members.Add(member);
+                            foreach (var n in MemberNames(member))
+                            {
+                                entry.Keys.Add("name:" + n);
+                                if (isMethod) entry.Keys.Add("method-name:" + n);
+                            }
+                        }
                     if (m is EnumDeclarationSyntax ed)
                         foreach (var v in ed.Members)
                             if (entry.Keys.Add("enum:" + v.Identifier.Text)) entry.Members.Add(SyntaxFactory.ParseMemberDeclaration($"int {v.Identifier.Text};")!);
