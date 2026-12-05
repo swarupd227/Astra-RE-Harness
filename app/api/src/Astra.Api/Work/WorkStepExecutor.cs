@@ -218,7 +218,8 @@ public sealed class WorkStepExecutor
         var query = db.Scaffolds.AsNoTracking()
             .Where(s => db.Specs.Any(sp => sp.Id == s.SpecId && sp.SubroutineId == routine.Id));
         if (!string.IsNullOrWhiteSpace(run.TargetStack)) query = query.Where(s => s.TargetPlatform == run.TargetStack);
-        var scaffold = await query.OrderByDescending(s => s.GeneratedAt).Select(s => new { s.Id }).FirstOrDefaultAsync(ct);
+        else query = query.Where(s => s.TargetPlatform != Llm.CleanArchitecture.CleanLayers.TargetStack);   // a layered copy is not the unit's code
+        var scaffold = await query.OrderByDescending(s => s.GeneratedAt).Select(s => new { s.Id, s.TargetPlatform }).FirstOrDefaultAsync(ct);
         if (scaffold is null) return StepOutcome.Fail("No generated code to check — generate it first.");
 
         var stage = item.Kind == WorkStages.Compile ? "COMPILE" : "TEST_PACK";
@@ -247,6 +248,11 @@ public sealed class WorkStepExecutor
         }
 
         var payload = new { scaffoldId = scaffold.Id, validationRunId = result.Id, status = result.Status, summary = result.Summary };
+        // Compile ran before this stage, so a passing test pack means both passed: a project with Clean Architecture on
+        // restructures the 1:1 package now (its own run; it never blocks this step).
+        if (result.Status == "PASSED" && item.Kind != WorkStages.Compile && Llm.CleanArchitecture.CleanLayers.CanRestructure(scaffold.TargetPlatform))
+            try { await Endpoints.CleanArchitectureTrigger.StartIfEnabledAsync(services, scaffold.Id, actor.Persona, actor.DisplayName, ct); }
+            catch (Exception) when (!ct.IsCancellationRequested) { /* the stage is extra; the gate's result stands */ }
         return result.Status switch
         {
             "PASSED" => StepOutcome.Ok(payload),
@@ -266,7 +272,8 @@ public sealed class WorkStepExecutor
     {
         var specId = await db.Specs.AsNoTracking().Where(s => s.SubroutineId == routine.Id)
             .OrderByDescending(s => s.UpdatedAt).Select(s => (Guid?)s.Id).FirstOrDefaultAsync(ct);
-        var scaffoldId = specId is null ? null : await db.Scaffolds.AsNoTracking().Where(s => s.SpecId == specId)
+        var scaffoldId = specId is null ? null : await db.Scaffolds.AsNoTracking()
+            .Where(s => s.SpecId == specId && s.TargetPlatform != Llm.CleanArchitecture.CleanLayers.TargetStack)
             .OrderByDescending(s => s.GeneratedAt).Select(s => (Guid?)s.Id).FirstOrDefaultAsync(ct);
         if (scaffoldId is not { } scaffold) return StepOutcome.Fail("No generated code to compare — generate it first.");
 

@@ -275,6 +275,8 @@ public sealed class MockCopilotBrain : ICopilotBrain
         "revoke_workflow_override" => "preparing to revoke the override",
         "generate_closing_report" => "preparing the closing report",
         "get_closing_report" => "reading the closing report",
+        "set_clean_architecture" => "preparing the Clean Architecture setting",
+        "restructure_clean_architecture" => "preparing the clean architecture restructure",
         _ => "working on it",
     };
 
@@ -313,6 +315,15 @@ public sealed class MockCopilotBrain : ICopilotBrain
         if (Regex.IsMatch(t, @"\b(sign|accept and sign)\b.*\b(all|every|everything|them all)\b|\bbulk sign")
             && !Regex.IsMatch(t, @"\bclaims? in the spec for\b"))
             return ("sign_all_in_review", new { });
+        // Clean Architecture: the project switch, or restructuring one unit now ("restructure `X` into clean architecture").
+        if (Regex.IsMatch(t, @"\bclean[- ]architecture\b|\b(restructure|layer)\b.*\b(domain|layers?|layered)\b"))
+        {
+            if (Regex.IsMatch(t, @"\b(turn|switch)\s+(it\s+)?(on|off)\b|\b(enable|disable|stop|start using|use)\b.*\bclean[- ]architecture\b.*\b(project|programme|program)\b|\b(enable|disable)\b")
+                && name is null)
+                return ("set_clean_architecture", new { enabled = !Regex.IsMatch(t, @"\b(off|disable|stop|no longer)\b") });
+            var bare = Regex.Match(text, @"\b(?:restructure|layer|make)\s+(?!the\b|this\b|it\b|all\b)([A-Za-z_][A-Za-z0-9_]*)", RegexOptions.IgnoreCase).Groups[1].Value;
+            return ("restructure_clean_architecture", new { subroutineId = name ?? bare });
+        }
         if (RouteClosing(t) is { } closing) return closing;
         if (RouteDecision(t, text) is { } decision) return decision;
         if (RouteEquivalenceReview(t, text) is { } review) return review;

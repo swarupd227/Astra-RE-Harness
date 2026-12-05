@@ -314,6 +314,7 @@ switch (scaffoldProvider.ToLowerInvariant())
 {
     case "mock":
         builder.Services.AddSingleton<IScaffoldProvider, MockScaffoldProvider>();
+        builder.Services.AddSingleton<Astra.Api.Llm.CleanArchitecture.ILayeredWriter, Astra.Api.Llm.CleanArchitecture.MockLayeredWriter>();
         break;
     case "anthropic":
     {
@@ -323,11 +324,13 @@ switch (scaffoldProvider.ToLowerInvariant())
                 "Llm:ScaffoldProvider=anthropic but Llm:Anthropic:ApiKey is empty. " +
                 "Falling back to MockScaffoldProvider. Set ANTHROPIC_API_KEY in .env to enable real scaffold generation.");
             builder.Services.AddSingleton<IScaffoldProvider, MockScaffoldProvider>();
+            builder.Services.AddSingleton<Astra.Api.Llm.CleanArchitecture.ILayeredWriter, Astra.Api.Llm.CleanArchitecture.MockLayeredWriter>();
         }
         else
         {
             builder.Services.AddHttpClient("anthropic-scaffold-generate");
             builder.Services.AddSingleton<IScaffoldProvider, AnthropicScaffoldProvider>();
+            builder.Services.AddSingleton<Astra.Api.Llm.CleanArchitecture.ILayeredWriter, Astra.Api.Llm.CleanArchitecture.AnthropicLayeredWriter>();
         }
         break;
     }
@@ -336,6 +339,8 @@ switch (scaffoldProvider.ToLowerInvariant())
             $"Unknown Llm:ScaffoldProvider '{scaffoldProvider}'. Valid values: mock, anthropic.");
 }
 builder.Services.AddScoped<ScaffoldPipeline>();
+// Clean Architecture stage: a green 1:1 package → a layered package in its own scaffold row (dotnet10-clean).
+builder.Services.AddSingleton<Astra.Api.Llm.CleanArchitecture.CleanArchitectureService>();
 
 // ─── Externalised spec schemas (Phase #3a) — singleton, loaded at startup
 builder.Services.AddSingleton<Astra.Api.Llm.Schemas.SpecSchemaProvider>();
@@ -1646,6 +1651,7 @@ app.UseMiddleware<DevPersonaMiddleware>();
 app.MapHealthEndpoints();
 app.MapAuthEndpoints();
 app.MapAssemblyEndpoints();
+app.MapCleanArchitectureEndpoints();
 app.MapWorkflowEndpoints();
 app.MapClosingReportEndpoints();
 app.MapWhoamiEndpoint();

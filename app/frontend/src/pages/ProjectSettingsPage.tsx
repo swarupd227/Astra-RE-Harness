@@ -26,6 +26,7 @@ type Form = {
   banner: string;
   test: boolean;
   targetStack: string;
+  cleanArchitecture: boolean;
 };
 
 function toForm(s: ProjectSettings): Form {
@@ -38,6 +39,7 @@ function toForm(s: ProjectSettings): Form {
     banner: s.banner ?? '',
     test: !!s.test,
     targetStack: s.targetStack ?? '',
+    cleanArchitecture: !!s.cleanArchitecture,
   };
 }
 
@@ -51,6 +53,7 @@ function toSettings(base: ProjectSettings, f: Form): ProjectSettings {
     banner: f.banner.trim() || null,
     test: f.test,
     targetStack: f.targetStack || null,
+    cleanArchitecture: f.cleanArchitecture,
     metadata: {
       tier: f.tier === '' ? null : Number(f.tier),
       knowledgeHolder: f.knowledgeHolder.trim() || null,
@@ -168,6 +171,22 @@ export function ProjectSettingsPage() {
               <option key={s} value={s}>{prettyStack(s)}</option>
             ))}
           </select>
+          <label className="mt-4 flex items-start gap-2.5 text-body text-ink-primary">
+            <input
+              type="checkbox"
+              checked={form.cleanArchitecture}
+              onChange={(e) => set({ cleanArchitecture: e.target.checked })}
+              disabled={disabled}
+              className="mt-1 accent-volt"
+              data-testid="settings-clean-architecture"
+            />
+            <span>
+              <span className="font-medium">Clean Architecture</span>
+              <span className="block text-caption text-ink-secondary">
+                For 1:1 (.NET 10 faithful) conversions: each code unit whose compile and claim tests pass is also restructured into Domain, Application and Infrastructure layers, checked by the same tests. The 1:1 code stays as the reference; a part that cannot be layered without breaking stays 1:1.
+              </span>
+            </span>
+          </label>
         </CardBody>
       </Card>
 

@@ -41,6 +41,13 @@ public sealed record ProjectSettings
     /// </summary>
     public string? TargetStack { get; init; }
     /// <summary>
+    /// Clean Architecture: when on, a 1:1 (<c>dotnet10-faithful</c>) code unit whose compile and claim tests pass is also
+    /// restructured into Domain / Application / Infrastructure layers
+    /// (<see cref="Llm.CleanArchitecture.CleanArchitectureService"/>), checked by the same tests; the 1:1 code stays as
+    /// the reference.
+    /// </summary>
+    public bool CleanArchitecture { get; init; }
+    /// <summary>
     /// The guided workflow's thresholds (<see cref="Astra.Api.Workflow.WorkflowSettings"/>): a wave's build pass rate and its
     /// assembled tests must reach <c>passThresholdPercent</c> (default 90). Null on rows written before it existed.
     /// </summary>
@@ -64,7 +71,7 @@ public sealed record ProjectSettings
 
     private static readonly HashSet<string> TopLevel = new(StringComparer.Ordinal)
     {
-        "artefactKinds", "pack", "banner", "metadata", "expectedCounts", "demo", "test", "targetStack", "workflow",
+        "artefactKinds", "pack", "banner", "metadata", "expectedCounts", "demo", "test", "targetStack", "workflow", "cleanArchitecture",
     };
 
     public const int MaxBanner = 200;
@@ -126,6 +133,12 @@ public sealed record ProjectSettings
             if (t.ValueKind is JsonValueKind.True or JsonValueKind.False) test = t.GetBoolean();
             else if (t.ValueKind != JsonValueKind.Null) errors.Add("test must be true or false");
         }
+        var clean = false;
+        if (root.TryGetProperty("cleanArchitecture", out var ca))
+        {
+            if (ca.ValueKind is JsonValueKind.True or JsonValueKind.False) clean = ca.GetBoolean();
+            else if (ca.ValueKind != JsonValueKind.Null) errors.Add("cleanArchitecture must be true or false");
+        }
         var target = ReadString(root, "targetStack", 64, errors)?.ToLowerInvariant();
         if (target is not null && !Llm.TargetStacks.IsKnown(target))
             errors.Add($"targetStack '{target}' is not a target stack (e.g. java-spring, dotnet10, dotnet8, react-python)");
@@ -143,6 +156,7 @@ public sealed record ProjectSettings
             Demo = demo,
             Test = test,
             TargetStack = target,
+            CleanArchitecture = clean,
             Workflow = workflow,
         }, Array.Empty<string>());
     }

@@ -224,6 +224,9 @@ public sealed class AutoFixService
 
                 if (result.Green)
                 {
+                    // A project with Clean Architecture on restructures a green 1:1 package next (its own run and row).
+                    if (faithful && await Endpoints.CleanArchitectureTrigger.StartIfEnabledAsync(sp, scaffoldId.Value, persona, displayName, ct) is { } layeredRun)
+                        _bus.Log(runId, "validation", "gates", $"Clean architecture is on for this project: restructuring `{routineName}` next (run {layeredRun}).");
                     _bus.State(runId, "validation", "SUCCEEDED", round == 0
                         ? $"`{routineName}` is already green: {result.Line}."
                         : $"`{routineName}` is green after {round} regeneration{(round == 1 ? "" : "s")}: {result.Line}.");

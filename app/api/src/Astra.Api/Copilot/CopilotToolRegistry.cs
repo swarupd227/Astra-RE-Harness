@@ -443,6 +443,7 @@ public sealed partial class CopilotToolRegistry
         RegisterWorkTools();
         RegisterAssemblyTools();
         RegisterTargetTools();
+        RegisterCleanArchitectureTools();
         RegisterWorkflowTools();
         ApplyWorkflowOverrideArguments();
     }
@@ -1476,6 +1477,7 @@ public sealed partial class CopilotToolRegistry
         var target = Read(input, "targetStack");
         var q = ctx.Db.Scaffolds.AsNoTracking().Include(s => s.Spec).ThenInclude(sp => sp!.Subroutine).Where(s => s.SpecId == spec.Id);
         if (!string.IsNullOrWhiteSpace(target)) q = q.Where(s => s.TargetPlatform == target);
+        else q = q.Where(s => s.TargetPlatform != Llm.CleanArchitecture.CleanLayers.TargetStack);   // the layered copy only when asked for
         return await q.OrderByDescending(s => s.GeneratedAt).FirstOrDefaultAsync(ctx.Ct);
     }
 

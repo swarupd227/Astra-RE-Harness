@@ -891,6 +891,8 @@ export type ProjectSettings = {
   test?: boolean;
   /** The stack this project migrates to; null means each language's default. Specs are extracted for it. */
   targetStack?: string | null;
+  /** Clean Architecture: green 1:1 code units are also restructured into layers (same tests). */
+  cleanArchitecture?: boolean;
   /** Guided workflow thresholds: a wave's build and assembled tests must pass this share (default 90). */
   workflow?: { passThresholdPercent: number } | null;
 };
