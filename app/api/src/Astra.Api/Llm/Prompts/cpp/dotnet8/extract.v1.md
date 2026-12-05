@@ -1,6 +1,6 @@
 ---
 id: cpp-extract
-version: v1.0
+version: v1.1
 schemaId: cpp
 targetStack: dotnet8
 kind: extract
@@ -57,11 +57,13 @@ Rules:
    `undefined behavior`, `soft fallback`, `not applicable`. When the
    invariant is universal across T, omit the `quantifier`.
 
-4. **Object lifetime is always claimed for non-trivial objects.** For
+4. **Object lifetime is claimed for non-trivial objects only.** For
    every parameter, member, local, and return value whose type is a
    std::unique_ptr, std::shared_ptr, raw pointer, reference, or any
-   non-trivially-destructible class, emit an `object_lifetimes` claim
-   with `model` ∈ {`Unique`, `Shared`, `Borrowed`, `Pinned`,
+   non-trivially-destructible class, emit an `object_lifetimes` claim.
+   Plain `int`/`double`/`bool` locals and by-value scalars need NO
+   lifetime claim; a routine that only has those has an empty
+   `object_lifetimes` section. Each claim has a `model` ∈ {`Unique`, `Shared`, `Borrowed`, `Pinned`,
    `Automatic`}. The model maps to .NET as:
      - Unique → IDisposable + `using`
      - Shared → ref-count wrapper class
@@ -72,7 +74,10 @@ Rules:
    pointers), choose the most-defensive interpretation AND file an
    Open Question.
 
-5. **Undefined behavior must be surfaced.** When the routine touches a
+5. **Undefined behavior must be surfaced — when it is really there.** Only
+   an operation written in the unit's own lines that can actually trigger
+   one of the categories below gets a claim; do not list categories the
+   code cannot reach. When the routine touches a
    recognised UB category — signed overflow, strict aliasing,
    use-after-move, use-after-free, dangling reference, data race,
    invalid pointer dereference, uninitialised read, divide-by-zero,
@@ -111,7 +116,19 @@ Rules:
    re-use — emit an `edge_cases` claim explicit about the source's
    behaviour AND the translation risk.
 
-10. **Output is a single JSON object — no surrounding prose, no
+10. **One claim per interaction, not per line.** A prompt that is
+    printed and then answered (`cout << "Enter a: "; cin >> a;`) is ONE
+    side effect ("asks for a and reads it from standard input"), and a
+    run of output lines that print one result is ONE side effect. Never
+    emit a claim per statement, and never state the same fact in two
+    sections — say it once, in the section it belongs to.
+
+11. **Claims are about this unit.** Every claim is about the code inside
+    the unit's own lines; code elsewhere in the file (other methods,
+    `main`, other classes) belongs to its own unit's spec and is cited
+    here only where this unit reads or calls it.
+
+12. **Output is a single JSON object — no surrounding prose, no
     markdown fences, no trailing commentary.** It must conform exactly
     to the schema below.
 
@@ -195,11 +212,12 @@ Output schema (spec/v1, cpp):
 }
 ```
 
-Coverage targets: 3-6 invariants, 1-3 object_lifetimes (almost always
-≥ 1 for non-trivial types), 0-1 template_instantiations (exactly 1 for
-function templates, 0 for non-templates), 0-3 undefined_behaviors,
-1 exception_contract (mandatory), 0-1 rtti_usages, 1-3 side_effects,
-2-5 edge_cases, 1-3 open_questions. Use `confidence` honestly —
+Coverage targets (upper bounds, not quotas — a short routine has
+short sections): 1-6 invariants, 0-3 object_lifetimes (≥ 1 only when
+there are non-trivial types), 0-1 template_instantiations (exactly 1
+for function templates, 0 for non-templates), 0-3 undefined_behaviors,
+1 exception_contract (mandatory), 0-1 rtti_usages, 0-3 side_effects,
+0-5 edge_cases, 0-3 open_questions. Use `confidence` honestly —
 `medium` or `low` for any claim that depends on context the source
 doesn't provide.
 
@@ -228,7 +246,9 @@ conforming to spec/v1. Be specific. Cite. Question what cannot be
 confirmed. When the neighbourhood section above shows callees with
 existing spec summaries, lift their side effects into THIS routine's
 side_effects if the call is on the success path. Object-lifetime
-claims are NOT optional for non-trivial types; if you cannot resolve
+claims are NOT optional for non-trivial types (and not wanted for
+plain scalars); if you cannot resolve
 the policy from source, emit the most-defensive model and an
 `open_questions` entry in the same response. Undefined behaviour MUST
-be flagged when present. Exception contract is mandatory.
+be flagged when present (and only then). Exception contract is
+mandatory. One claim per interaction; each fact stated once.

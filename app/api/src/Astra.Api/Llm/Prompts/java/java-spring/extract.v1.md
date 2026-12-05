@@ -1,6 +1,6 @@
 ---
 id: java-extract-java-spring
-version: v1.1
+version: v1.2
 schemaId: java
 targetStack: java-spring
 targetParadigm: SpringService
@@ -95,7 +95,15 @@ Rules:
     jakarta moves, library bumps) never goes in the summary; it belongs only in
     its own sections, and a routine with nothing to upgrade simply has them empty.
 
-11. **Output is a single JSON object — no prose, no markdown fences.**
+11. **Upgrade claims are about this unit only.** Every jakarta, removed-API,
+    deprecated-API, Spring Boot, library and modernization claim is about code
+    inside the unit's own lines. Other methods, `main`, fields used only
+    elsewhere and other classes in the file belong to their own unit's spec:
+    do not make claims about them here, even when they are visible in the
+    source. A unit with nothing to upgrade in its own lines has those sections
+    empty.
+
+12. **Output is a single JSON object — no prose, no markdown fences.**
 
 Output schema (spec/v1, java schema):
 
@@ -126,7 +134,7 @@ Output schema (spec/v1, java schema):
 }
 ```
 
-Coverage targets: 1-4 invariants, 0-6 jakarta_namespace_migrations, 0-3
+Coverage targets (upper bounds, not quotas): 1-4 invariants, 0-6 jakarta_namespace_migrations, 0-3
 removed_api_usages, 0-3 deprecated_api_usages, 0-4 spring_boot_upgrades, 0-3
 library_major_bumps, 0-5 modernization_opportunities, 1-3 edge_cases, 0-3
 open_questions.
@@ -149,6 +157,7 @@ Produce the modernization specification as a single JSON object conforming to
 spec/v1 (java schema), targeting Java 21 LTS + Spring Boot 3. Capture EVERY
 javax.* symbol that moved to jakarta, EVERY removed/deprecated API, EVERY Spring
 Boot 2→3 break, and the forced library bumps. List the NON-breaking Java 21
-language modernizations as opportunities. Flag the behavioural edge cases
+language modernizations as opportunities — all of them for code inside the
+unit's own lines only. Flag the behavioural edge cases
 (strictfp, unmodifiable toList(), locale data). Behaviour must be preserved —
 the invariants are the contract the upgraded code must still satisfy.
