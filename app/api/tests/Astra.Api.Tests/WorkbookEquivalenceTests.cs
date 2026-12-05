@@ -310,6 +310,26 @@ public class WorkbookEquivalenceTests
     }
 
     [Fact]
+    public void Live_a_refusal_written_into_a_status_output_is_the_same_answer_as_one_raised()
+    {
+        var c = Contract();
+        var saved = WorkbookEquivalenceVectors.Build(c, Sheets())[0];
+        const string sentOk = """{"method":"POST","url":"https://rater.example/api/v1/travel/rate","body":{"tripCost":6666,"age":26,"month":"July","selected":[4,5,6,8],"advanced":{"perils":[1,2]}}}""";
+        var written = Pkg($$"""{"outputs":{"total":null,"api_premium":null,"status":"ERROR - HTTP 400: Invalid rating request."},"requests":[{{sentOk}}]}""");
+        var wb = Pkg("""{"values":{"1. Rating Dashboard!F15":136.275606}}""");
+        object? SavedCell(string s, string cell) => Sheets()[s].FirstOrDefault(x => x.Address == cell)?.Value;
+
+        var live = WorkbookEquivalenceRunner.Compare(c, saved, written, wb, SavedCell, live: true);
+        Assert.All(live, x => Assert.True(x.Passed, x.Detail));
+        Assert.Contains(live, x => x.Kind == "service" && x.Detail.Contains("refused"));
+
+        // offline it is still a difference, and a status that is not a refusal does not excuse a missing figure
+        Assert.Contains(WorkbookEquivalenceRunner.Compare(c, saved, written, wb, SavedCell, live: false), x => !x.Passed);
+        var other = Pkg($$"""{"outputs":{"total":null,"api_premium":null,"status":"ERROR - timeout"},"requests":[{{sentOk}}]}""");
+        Assert.Contains(WorkbookEquivalenceRunner.Compare(c, saved, other, wb, SavedCell, live: true), x => !x.Passed);
+    }
+
+    [Fact]
     public void The_canned_answer_has_every_response_field()
     {
         var canned = WorkbookEquivalenceRunner.Canned(Contract().Requests[0]);

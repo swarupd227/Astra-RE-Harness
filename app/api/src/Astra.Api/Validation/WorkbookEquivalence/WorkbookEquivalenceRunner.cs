@@ -271,9 +271,14 @@ public sealed class WorkbookEquivalenceRunner
         // Live, the real service may refuse a case (HTTP 400 for an empty list it requires). The macro gets the same
         // answer and shows it as an error, so that is the source's behaviour, not a difference: what can still be checked
         // is that the request was the source's, key for key. Offline the gate's own answer never refuses.
+        var outputs = pkg["outputs"] as JsonObject;
         var refused = live && sent.Count > 0 && pkg["error"]?.ToString() is { } se && ServiceRefusal.IsMatch(se) ? se : null;
         if (pkg["error"]?.ToString() is { } err && refused is null) { checks.Add(new("package", "run", false, $"the package raised {err}")); return checks; }
-        var outputs = pkg["outputs"] as JsonObject;
+        // A package may report the refusal the way the macro does — written into a status output ("ERROR - HTTP 400: …")
+        // with no figures — instead of raising it. That is the same answer.
+        if (live && refused is null && sent.Count > 0 && pkg["error"] is null && outputs is not null)
+            refused = outputs.Select(kv => kv.Value is JsonValue jv && jv.TryGetValue<string>(out var t) ? t : null)
+                .FirstOrDefault(t => t is not null && t.Contains("ERROR", StringComparison.OrdinalIgnoreCase) && ServiceRefusal.IsMatch(t));
 
         // Outside requests: what was sent against the signed template for this case.
         foreach (var r in c.Requests)
