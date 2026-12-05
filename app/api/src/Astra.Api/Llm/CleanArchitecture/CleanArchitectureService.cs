@@ -114,6 +114,11 @@ public sealed class CleanArchitectureService
                 var errors = CleanLayers.Errors(await LogAsync(blob, gates.Compile), CleanLayers.Compose(original, restructured, parts).Keys);
                 var bad = CleanLayers.PartsWithErrors(errors, restructured, parts);
                 if (bad.Count == 0) break;
+                // A repair can change a declaration other parts use and spread the errors (seen: 6 → 28 over all six parts
+                // of a form); a round that does not lower the count is undone, so the fallback starts from the best state.
+                var beforeRound = new Dictionary<int, IReadOnlyDictionary<string, string>>(restructured);
+                var answersBefore = new Dictionary<int, string>(answers);
+                var gatesBefore = gates;
                 _bus.Log(runId, Agent, "repairing", $"Round {round} of {RepairRounds}: {errors.Count} compile error(s) in part(s) {string.Join(", ", bad.Order())}; asking those parts again…");
                 foreach (var n in bad.Order())
                 {
@@ -134,6 +139,21 @@ public sealed class CleanArchitectureService
                     }
                 }
                 gates = await GateAsync(runId, sp, db, blob, storage, source, variantId, entries, original, restructured, parts, className, compileOnly: true, ct);
+                if (gates.Compile.Status == "FAILED")
+                {
+                    var after = CleanLayers.Errors(await LogAsync(blob, gates.Compile), CleanLayers.Compose(original, restructured, parts).Keys).Count;
+                    if (after >= errors.Count)
+                    {
+                        restructured.Clear();
+                        foreach (var (k, v) in beforeRound) restructured[k] = v;
+                        answers.Clear();
+                        foreach (var (k, v) in answersBefore) answers[k] = v;
+                        gates = gatesBefore;
+                        notes.Add($"Repair round {round} was undone: it did not lower the compile errors ({errors.Count} → {after}).");
+                        _bus.Log(runId, Agent, "repairing", $"Round {round} did not help ({errors.Count} → {after} errors); undone, keeping the earlier attempt.");
+                        break;
+                    }
+                }
             }
 
             // ── fallback: parts that still do not compile go back to 1:1 ──
@@ -180,6 +200,8 @@ public sealed class CleanArchitectureService
             if (gates.Green)
                 _bus.State(runId, Agent, "SUCCEEDED", restructured.Count == 0
                     ? $"No part of `{unitName}` could be restructured without breaking it; the layered package equals the 1:1 code ({line})."
+                    : map.Count == 0
+                    ? $"No routine of `{unitName}` moved into the layers: {restructured.Count} of {parts.Count} part(s) kept a restructured file, but none traced a routine to Domain / Application / Infrastructure ({line}). Treat it as 1:1."
                     : $"`{unitName}` is restructured into a clean architecture: {restructured.Count} of {parts.Count} part(s) layered, the same claim tests pass ({line}). The 1:1 code is kept as the reference.");
             else
                 _bus.State(runId, Agent, "FAILED", $"`{unitName}`'s layered package is not green even with every part back to 1:1 ({line}) — check the 1:1 package's gates first.");
