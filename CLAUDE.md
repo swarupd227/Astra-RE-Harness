@@ -107,6 +107,18 @@ New capability → a tool in `Copilot/CopilotToolRegistry.cs` (persona, mutating
   vb6, vbnet, csharp, cobol (cobol/unibasic/openedge/java default to java-spring, not .NET, so "faithful to
   .NET 10" does not apply to them without first deciding a Java-target faithful mode — out of scope so far).
   Typed as "Convert `X` 1:1 to .NET 10"; the mock brain routes 1:1 / faithful / like-for-like to it.
+  **Module assembly** (`Assembly/DotnetFaithfulAssembler` + `AssemblyService`) merges several units' 1:1 packages into
+  one app: a stub of a converted unit is dropped (members only it declares are carried over), stubs merge per type and
+  overload with a name-clash guard, then up to 3 **reconcile** rounds ask the model (prompt
+  `common/dotnet10-faithful/assembly-reconcile`, small line-range edits, a round that does not lower the error count
+  is undone) to adapt call sites to the real conversions. Proven on the VB6 Conflict Matrix slice (4 units → builds,
+  86 pass / 15 skipped / 0 fail). **Clean Architecture** (`dotnet10-clean`, `Llm/CleanArchitecture/`, optional
+  checkbox after a green 1:1 package) rewrites each part of the unit's class as a facade plus Domain / Application /
+  Infrastructure files, repairs compile errors (a round that does not help is undone), and puts any part that still
+  fails back to 1:1; the same claim tests must pass. Works on small classes (Menu.bas, ConflictMatrix.cls 4/4 parts);
+  a class split into many parts that share fields (a 6-part form, ScheduleMod) falls back wholly to 1:1, because each
+  part is restructured by its own call. Long model answers stream (`Llm/AnthropicStream`). VB6 packages run their tests
+  serially (module state is static).
 - **Mock providers must keep working** (`Llm:Provider=mock`, mock survey, mock copilot brain, mock doc
   writer) — that is how the UI loop is verified locally and in e2e.
 - **Build/verify**: no local .NET SDK — Docker `mcr.microsoft.com/dotnet/sdk:10.0` for `dotnet build` / `dotnet test`
